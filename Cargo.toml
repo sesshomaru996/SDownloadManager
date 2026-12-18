@@ -1,0 +1,27 @@
+[package]
+name = "fluxdown"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tauri = {version="2",features=["config-toml"]}
+serde = {version="1",features=["derive"]}
+serde_json="1"
+url="2"
+base64="0.22"
+sha2="0.10"
+sha1="0.10"
+ureq={version="3",features=["socks-proxy"]}
+getrandom='0.3'
+httparse='1'
+windows-sys={version='0.61',features=['Win32_Storage_FileSystem','Win32_System_JobObjects','Win32_Security','Win32_Foundation','Win32_System_Threading']}
+regex='1'
+hex="0.4"
+rfd="0.15"
+[build-dependencies]
+tauri-build = {version="2",features=["config-toml"]}
+[profile.dev]
+debug=0
+[profile.release]
+opt-level=2
+strip=true

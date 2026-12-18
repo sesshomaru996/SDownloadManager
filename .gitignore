@@ -1,0 +1,4 @@
+/target
+*.log
+/gen
+/.playwright-mcp

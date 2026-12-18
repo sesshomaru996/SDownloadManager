@@ -1,0 +1,148 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#142e32, #e5f4f2);
+  --muted: light-dark(#465d65, #b4c8cc);
+  --panel: light-dark(#fff, #112326);
+  --line: light-dark(#d9e4e6, #34484d);
+  --soft: light-dark(#e0f6f1, #1a403b);
+  --accent: light-dark(#086b61, #84ecce);
+  font:
+    14px/1.45 'Segoe UI',
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--panel);
+}
+body {
+  margin: 0;
+  width: 430px;
+}
+header,
+footer,
+label,
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+}
+strong {
+  font-size: 19px;
+  flex: 1;
+}
+button,
+select,
+input[type='search'] {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  padding: 7px 10px;
+  min-height: 36px;
+}
+button,
+label,
+select,
+input[type='checkbox'] {
+  cursor: pointer;
+}
+button {
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.filters {
+  padding-block: 4px 8px;
+}
+#query {
+  flex: 1;
+  min-width: 0;
+}
+input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: #087f74;
+  margin: 0;
+  flex: none;
+}
+main {
+  height: 292px;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+}
+main label {
+  border-bottom: 1px solid var(--line);
+}
+main label:has(input:checked),
+label:hover,
+button:hover {
+  background: var(--soft);
+}
+main span {
+  flex: 1;
+  min-width: 0;
+}
+b,
+small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+b {
+  font-weight: 600;
+}
+small,
+footer span,
+.all {
+  font-size: 13px;
+  color: var(--muted);
+}
+em {
+  font:
+    600 12px 'Segoe UI',
+    sans-serif;
+  color: var(--accent);
+}
+p {
+  margin: 60px 24px;
+  text-align: center;
+  color: var(--muted);
+}
+footer {
+  min-height: 48px;
+  justify-content: space-between;
+}
+#copy {
+  background: #087568;
+  color: white;
+  border-color: transparent;
+  white-space: nowrap;
+  padding-inline: 16px;
+  min-height: 42px;
+}
+#copy:hover {
+  background: #065e54;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+summary {
+  padding: 8px 16px;
+  color: var(--accent);
+  cursor: pointer;
+}
+#endpoint {
+  flex: 1;
+  min-width: 0;
+  background: var(--soft);
+  color: inherit;
+  border: 1px solid var(--line);
+  padding: 8px;
+}

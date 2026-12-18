@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "FluxDown Link Collector",
+  "version": "0.1.0",
+  "description": "Select links, torrents, audio, video and stream manifests from the current tab for FluxDown.",
+  "icons": { "128": "icon.png" },
+  "action": { "default_popup": "popup.html", "default_title": "FluxDown" },
+  "permissions": ["activeTab", "scripting", "clipboardWrite"],
+  "optional_host_permissions": ["http://127.0.0.1/*"],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "collector@fluxdown.app",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  }
+}

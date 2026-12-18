@@ -1,0 +1,684 @@
+const $ = (s) => document.querySelector(s),
+  en = localStorage.lang === 'en'
+const dictionary = JSON.parse(localStorage.translations || '{}'),
+  phrases = new Map()
+function t(vi, english) {
+  const fallback = en ? english : vi
+  phrases.set(english, fallback)
+  const entry = dictionary[english]
+  return typeof entry === 'string' && entry && !/[<>"&]/.test(entry) ? entry : fallback
+}
+const esc = (s) =>
+  String(s ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const icon = (name) => '<svg aria-hidden="true"><use href="icons.svg#' + name + '"/></svg>'
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args)
+document.documentElement.lang = en ? 'en' : 'vi'
+document.documentElement.classList.toggle('dark', localStorage.theme === 'dark')
+let data = { jobs: [], dir: '', parallel: 3 },
+  filter = 'all',
+  speeds = [],
+  last = '',
+  busy = false
+const modal = $('#modal'),
+  statuses = {
+    all: t('Tất cả', 'All transfers'),
+    running: t('Đang tải', 'Active'),
+    queued: t('Chờ tải', 'Queued'),
+    paused: t('Tạm dừng', 'Paused'),
+    done: t('Hoàn tất', 'Completed'),
+    error: t('Có lỗi', 'Failed'),
+    stopping: t('Đang dừng', 'Stopping'),
+  }
+const labels = {
+  add: t('Thêm tải xuống', 'New download'),
+  pause: t('Tạm dừng', 'Pause'),
+  resume: t('Tiếp tục', 'Resume'),
+  show: t('Mở thư mục', 'Show folder'),
+  remove: t('Xóa khỏi danh sách', 'Remove from list'),
+  settings: t('Cài đặt', 'Settings'),
+  tools: t('Công cụ', 'Tools'),
+  remote: t('Máy chủ từ xa', 'Remote files'),
+  server: t('Chia sẻ tệp', 'File sharing'),
+  close: t('Đóng', 'Close'),
+  save: t('Lưu', 'Save'),
+  theme: t('Đổi giao diện', 'Toggle theme'),
+  details: t('Chi tiết', 'Details'),
+  edit: t('Chỉnh sửa', 'Edit'),
+}
+function button(action, i, label = labels[action], cls = '', id = '') {
+  return (
+    '<button type="button" data-act="' +
+    action +
+    '" data-id="' +
+    id +
+    '" class="' +
+    cls +
+    '" aria-label="' +
+    esc(label) +
+    '" title="' +
+    esc(label) +
+    '">' +
+    icon(i) +
+    (cls == 'icon' ? '' : '<span>' + esc(label) + '</span>') +
+    '</button>'
+  )
+}
+let toastTimer
+function toast(msg) {
+  const el = $('#toast')
+  ;(document.querySelector('dialog[open]') || document.body).append(el)
+  el.textContent = String(msg)
+  el.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    el.hidden = true
+  }, 5000)
+}
+function dialog(title, html) {
+  document.body.append($('#toast'))
+  modal.innerHTML =
+    '<div class="title"><h2>' +
+    esc(title) +
+    '</h2><div class="spacer"></div>' +
+    button('close', 'x', undefined, 'icon') +
+    '</div>' +
+    html
+  if (!modal.open) modal.showModal()
+}
+function bytes(n) {
+  let i = 0
+  while (n >= 1024 && i < 4) {
+    i++
+    n /= 1024
+  }
+  return (i ? n.toFixed(1) : n) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i]
+}
+statuses.finishing = t('Đang lưu', 'Saving')
+labels.finish = t('Kết thúc và lưu video', 'Finish and save video')
+const types = {
+  archive: 'zip rar 7z tar gz iso',
+  video: 'mp4 mkv webm avi ts mov',
+  music: 'mp3 ogg wav flac m4a',
+  image: 'png jpg jpeg webp svg gif',
+  text: 'txt doc docx xlsx pdf csv',
+}
+function fileIcon(name) {
+  const ext = name.toLowerCase().split('.').pop()
+  let key = Object.keys(types).find((k) => types[k].split(' ').includes(ext))
+  return !key ? 'file' : key === 'image' ? key : 'file-' + key
+}
+function count(status) {
+  return data.jobs.filter((j) => status === 'all' || j.status === status).length
+}
+function nav() {
+  const sharing = !!document.querySelector('[data-act=server].sharing')
+  $('#nav').innerHTML =
+    '<div class="caption">' +
+    t('Thư viện', 'Library') +
+    '</div>' +
+    Object.entries({
+      all: 'layout-grid',
+      running: 'circle-arrow-down',
+      queued: 'clock-3',
+      paused: 'circle-pause',
+      done: 'circle-check',
+      error: 'circle-alert',
+    })
+      .map(([key, i]) =>
+        button('filter', i, statuses[key], filter === key ? 'selected' : '', key).replace(
+          '</button>',
+          '<b>' + count(key) + '</b></button>',
+        ),
+      )
+      .join('') +
+    '<div class="caption">' +
+    t('Tiện ích', 'Workspace') +
+    '</div>' +
+    button('remote', 'cloud') +
+    button('server', 'server') +
+    button('tools', 'wrench')
+  if (sharing) document.querySelector('[data-act=server]').classList.add('sharing')
+}
+$('#bottom').innerHTML = button('settings', 'settings-2')
+$('#header').innerHTML =
+  '<h1></h1><div class="spacer"></div>' +
+  button('theme', 'moon', undefined, 'icon') +
+  button('add', 'plus', undefined, 'primary')
+$('#bar').innerHTML =
+  '<div class="search">' +
+  icon('search') +
+  '<input type="search" id="search" aria-label="' +
+  t('Tìm kiếm', 'Search') +
+  '" placeholder="' +
+  t('Tìm tên tệp, liên kết…', 'Search files and links…') +
+  '"></div><select id="category" aria-label="' +
+  t('Nhóm', 'Category') +
+  '"></select><div class="spacer"></div>' +
+  button('resumeAll', 'play', t('Tiếp tục tất cả', 'Resume all')) +
+  button('pauseAll', 'pause', t('Dừng tất cả', 'Pause all'))
+$('#search').oninput = render
+$('#category').onchange = render
+function row(j) {
+  const pct = j.total ? Math.min(100, (j.bytes / j.total) * 100) : 0
+  const running = ['queued', 'running', 'finishing'].includes(j.status)
+  const action = (key, i) =>
+    (key === 'pause' && j.mode === 'stream' && j.status === 'running'
+      ? button('finish', 'check', undefined, 'icon', j.id)
+      : '') + button(key, i, undefined, 'icon', j.id)
+  const detail = [
+    j.category,
+    j.mode.toUpperCase(),
+    bytes(j.bytes) + (j.total && j.status !== 'done' ? ' / ' + bytes(j.total) : ''),
+    j.speed ? bytes(j.speed) + '/s' : '',
+    j.speed && j.total > j.bytes ? Math.ceil((j.total - j.bytes) / j.speed) + ' s' : '',
+    j.message,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    '<div class="row"><div class="file">' +
+    icon(fileIcon(j.name)) +
+    '</div><div class="name"><button data-act="details" data-id="' +
+    j.id +
+    '" title="' +
+    esc(j.name) +
+    '">' +
+    esc(j.name) +
+    '</button><p title="' +
+    esc(detail) +
+    '">' +
+    esc(detail) +
+    '</p></div><div class="progress"><span class="status ' +
+    j.status +
+    '">' +
+    statuses[j.status] +
+    '</span> ' +
+    (j.total && j.status !== 'done' ? pct.toFixed(1) + '%' : '') +
+    (j.status !== 'done'
+      ? '<progress aria-label="' +
+        esc(j.name) +
+        '" max="100" ' +
+        (j.total || !running ? 'value="' + pct + '"' : '') +
+        '></progress>'
+      : '') +
+    '</div><div class="actions">' +
+    (running
+      ? action('pause', 'pause')
+      : j.status === 'done'
+        ? action('show', 'folder-open')
+        : j.status === 'stopping'
+          ? ''
+          : action('resume', 'play')) +
+    action('details', 'info') +
+    (!running && j.status !== 'stopping' ? action('remove', 'trash-2') : '') +
+    '</div></div>'
+  )
+}
+function render() {
+  const term = $('#search').value.toLowerCase(),
+    cat = $('#category').value
+  const jobs = data.jobs.filter(
+    (j) =>
+      (filter === 'all' || j.status === filter) &&
+      (!cat || cat === j.category) &&
+      [j.name, j.source, j.category].join(' ').toLowerCase().includes(term),
+  )
+  $('h1').textContent = filter === 'all' ? t('Tải xuống', 'Downloads') : statuses[filter]
+  const list = $('#list'),
+    focus = document.activeElement
+  const html = jobs.length
+    ? jobs.map(row).join('')
+    : '<div class="empty"><div class="art">' +
+      icon(data.jobs.length ? 'search' : 'arrow-down-to-line') +
+      '</div><h2>' +
+      (data.jobs.length
+        ? t('Không có tác vụ phù hợp', 'No matching transfers')
+        : t('Chưa có tệp tải xuống', 'No downloads yet')) +
+      '</h2><p>' +
+      (data.jobs.length
+        ? t('Thử thay đổi bộ lọc hoặc từ khóa.', 'Try another filter or keyword.')
+        : t(
+            'Thêm liên kết, Magnet hoặc tệp torrent để bắt đầu.',
+            'Start with a URL, Magnet link or torrent file.',
+          )) +
+      '</p>' +
+      button('add', 'plus', undefined, 'primary') +
+      '</div>'
+  if (list.innerHTML !== html) {
+    const focused = list.contains(focus)
+    list.innerHTML = html
+    if (focused)
+      list
+        .querySelector('[data-act="' + focus.dataset.act + '"][data-id="' + focus.dataset.id + '"]')
+        ?.focus({ preventScroll: true })
+  }
+}
+function update() {
+  if (data.warning) toast(data.warning)
+  nav()
+  const category = $('#category'),
+    chosen = category.value
+  category.innerHTML =
+    '<option value="">' +
+    t('Mọi nhóm', 'All categories') +
+    '</option>' +
+    [...new Set(data.jobs.map((j) => j.category).filter(Boolean))]
+      .map((c) => '<option>' + esc(c) + '</option>')
+      .join('')
+  category.value = chosen
+  if (category.selectedIndex < 0) category.selectedIndex = 0
+  $('[data-act=pauseAll]').disabled = !count('running') && !count('queued')
+  $('[data-act=resumeAll]').disabled = !count('paused') && !count('error')
+  const sum = (k) => data.jobs.reduce((a, j) => a + j[k], 0),
+    speed = sum('speed')
+  speeds.push(speed)
+  speeds = speeds.slice(-24)
+  const metric = (i, title, v, extra = '') =>
+    '<div class="metric"><div class="inline">' +
+    icon(i) +
+    title +
+    '</div><strong>' +
+    v +
+    '</strong>' +
+    extra +
+    '</div>'
+  const line = speeds
+    .map((v, i) => [100 - (speeds.length - 1 - i) * 4, 36 - (v / Math.max(...speeds, 1)) * 31].join(','))
+    .join(' ')
+  $('#metrics').innerHTML =
+    metric(
+      'arrow-down',
+      t('Tốc độ tải', 'Transfer speed'),
+      bytes(speed) + '/s',
+      '<svg class="spark" viewBox="0 0 102 40"><polyline points="' + line + '"/></svg>',
+    ) +
+    metric('hard-drive', t('Dung lượng đã tải', 'Transferred'), bytes(sum('bytes'))) +
+    metric('circle-check', statuses.done, count('done') + ' / ' + data.jobs.length)
+  $('#footer').innerHTML =
+    icon('folder-open') +
+    '<span title="' +
+    esc(data.dir) +
+    '">' +
+    esc(data.dir) +
+    '</span><div class="spacer"></div>' +
+    t('Đang chạy', 'Active') +
+    ': ' +
+    count('running') +
+    ' / ' +
+    (data.parallel > 128 ? '∞' : data.parallel)
+  render()
+}
+async function refresh() {
+  if (busy) return
+  busy = true
+  try {
+    const state = await invoke('snapshot'),
+      raw = JSON.stringify(state)
+    if (last !== raw) {
+      last = raw
+      data = state
+      update()
+    }
+  } catch (e) {
+    toast(e)
+  } finally {
+    busy = false
+  }
+}
+function field(id, label, value = '', type = 'text', attrs = '') {
+  return (
+    '<label>' +
+    label +
+    '<input id="' +
+    id +
+    '" type="' +
+    type +
+    '" value="' +
+    esc(value) +
+    '" ' +
+    attrs +
+    '></label>'
+  )
+}
+const val = (id) => $('#' + id).value.trim()
+const folder = (dir) =>
+  '<label>' +
+  t('Lưu vào', 'Destination') +
+  '<div class="inline"><input id="dir" value="' +
+  esc(dir) +
+  '" required>' +
+  button('browse', 'folder-open', labels.show, 'icon') +
+  '</div></label>'
+const end = (label) =>
+  '<div class="end">' +
+  button('close', 'x', t('Hủy', 'Cancel')) +
+  '<button class="primary">' +
+  label +
+  '</button></div>'
+function form(title, body, label, submit) {
+  dialog(title, '<form>' + body + end(label) + '</form>')
+  $('#modal form').onsubmit = async (e) => {
+    e.preventDefault()
+    const submitBtn = e.submitter
+    submitBtn.disabled = true
+    try {
+      await submit()
+      modal.close()
+      await refresh()
+    } catch (e) {
+      toast(e)
+    } finally {
+      submitBtn.disabled = false
+    }
+  }
+}
+function addDialog(j) {
+  const modes = {
+    auto: t('Tự nhận diện', 'Automatic'),
+    http: 'HTTP / FTP',
+    multi: 'HTTP × 8 · aria2',
+    torrent: 'BitTorrent',
+    metadata: 'Magnet → .torrent',
+    stream: 'HLS / DASH → MP4',
+  }
+  const num = (k, label) => field(k, label, j?.[k] || 0, 'number', 'min="0" max="4294967295"')
+  form(
+    j ? labels.edit : labels.add,
+    '<label>' +
+      t('Liên kết · mỗi dòng một địa chỉ', 'URLs · one per line') +
+      '<textarea id="urls" rows="3" required placeholder="https://…  ·  magnet:?…  ·  .m3u8  ·  .mpd" ' +
+      (j && j.mode !== 'http' ? 'readonly' : '') +
+      '>' +
+      esc(j?.source) +
+      '</textarea></label>' +
+      (!j
+        ? '<div class="inline">' +
+          button('torrent', 'file', t('Chọn .torrent', 'Choose .torrent')) +
+          '<select aria-label="Protocol" id="mode">' +
+          Object.entries(modes)
+            .map(([k, v]) => '<option value="' + k + '">' + v + '</option>')
+            .join('') +
+          '</select></div>' +
+          folder(data.dir)
+        : '') +
+      '<div class="grid">' +
+      field('name', t('Tên tệp (tùy chọn)', 'Filename (optional)'), j?.name, 'text', j ? 'readonly' : '') +
+      field('cat', t('Nhóm', 'Category'), j?.category) +
+      '</div>' +
+      '<details><summary>' +
+      t('Tùy chọn nâng cao', 'Advanced options') +
+      '</summary><div class="grid">' +
+      num('limit', t('Giới hạn KB/s · 0 = không giới hạn', 'Limit KB/s · 0 = unlimited')) +
+      field('proxy', 'Proxy · HTTP / SOCKS5', j?.proxy) +
+      num('upload', 'BitTorrent ↑ KB/s') +
+      num('seed', 'Seed · min') +
+      '</div>' +
+      field('trackers', 'Trackers · URL, URL', j?.trackers) +
+      '<label>HTTP headers · ' +
+      t('chỉ trong phiên, không chuyển hướng', 'session only, no redirects') +
+      '<textarea id="headers" placeholder="User-Agent: …&#10;Referer: …&#10;Cookie: …"></textarea></label><label>HTTP mirrors<textarea id="mirrors">' +
+      esc(j?.mirrors.join('\n')) +
+      '</textarea></label></details>',
+    j ? labels.save : labels.add,
+    async () => {
+      const raw = val('urls')
+      let links = raw
+        .split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean)
+      if (/^[\[{]/.test(raw)) {
+        const items = JSON.parse(raw)
+        links = [items].flat().map((x) => (typeof x === 'string' ? x : x.uri || x.url))
+      }
+      if (!links.length || links.some((x) => !x) || ((j || val('name')) && links.length > 1))
+        throw t(
+          'Kiểm tra liên kết hoặc bỏ tên tệp khi tải nhiều mục',
+          'Check URLs or clear filename for multiple links',
+        )
+      const jobs = links.map((source) => ({
+        ...j,
+        source,
+        name: val('name'),
+        category: val('cat'),
+        mode: j?.mode || val('mode'),
+        dir: j?.dir || val('dir'),
+        limit: +val('limit'),
+        upload: +val('upload'),
+        seed: +val('seed'),
+        proxy: val('proxy'),
+        proxy_mode: val('proxyMode'),
+        trackers: val('trackers'),
+        headers: val('headers'),
+        mirrors: val('mirrors').split(/\r?\n/).filter(Boolean),
+      }))
+      if (j) await invoke('edit', { job: jobs[0] })
+      else {
+        const rules = readRules(localStorage.rules || '')
+        for (const job of jobs) {
+          let host
+          try {
+            host = new URL(job.source).hostname
+          } catch {
+            continue
+          }
+          const rule = rules.find((r) => r.host === host || r.host === '*')
+          if (rule) {
+            job.category ||= rule.category
+            job.limit ||= rule.limit
+            job.proxy ||= rule.proxy
+          }
+        }
+        await invoke('add', { jobs })
+        filter = 'all'
+        $('#search').value = ''
+        $('#category').value = ''
+      }
+    },
+  )
+  $('#modal details summary').insertAdjacentHTML(
+    'afterend',
+    '<label>' +
+      t('Proxy HTTP · phân cách bằng dấu ;', 'HTTP proxies · separate with ;') +
+      '<select id="proxyMode"><option value="always">' +
+      t('Luôn dùng proxy đã nhập', 'Always use specified proxy') +
+      '</option><option value="available">' +
+      t('Ưu tiên proxy, sau đó trực tiếp', 'Prefer proxy, then direct') +
+      '</option><option value="backup">' +
+      t('Trực tiếp, sau đó proxy dự phòng', 'Direct, then backup proxy') +
+      '</option><option value="rotate">' +
+      t('Luân phiên theo tác vụ', 'Round robin by task') +
+      '</option></select></label>',
+  )
+  $('#proxyMode').value = j?.proxy_mode || 'always'
+  $('#urls').focus()
+}
+function readRules(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((s) => s.trim())
+    .map((line) => {
+      const [host, category = '', limit = '0', proxy = ''] = line.split('|').map((x) => x.trim())
+      if (!host || !Number.isInteger(+limit) || +limit < 0 || +limit > 4294967295) throw Error(line)
+      if (proxy) new URL(proxy)
+      return { host: host.toLowerCase(), category, limit: +limit, proxy }
+    })
+}
+function settings() {
+  form(
+    labels.settings,
+    folder(data.dir) +
+      field(
+        'parallel',
+        t('Tải đồng thời · 0 = không giới hạn', 'Concurrent jobs · 0 = unlimited'),
+        data.parallel > 128 ? 0 : data.parallel,
+        'number',
+        'min="0" max="128" required',
+      ) +
+      '<label>' +
+      t('Ngôn ngữ', 'Language') +
+      '<select id="lang"><option value="vi">Tiếng Việt</option><option value="en">English</option></select></label>',
+    labels.save,
+    async () => {
+      readRules(val('rules'))
+      await invoke('configure', { dir: val('dir'), parallel: +val('parallel') })
+      localStorage.rules = val('rules')
+      localStorage.lang = val('lang')
+      if (en !== (val('lang') === 'en')) location.reload()
+    },
+  )
+  $('#lang').value = en ? 'en' : 'vi'
+  $('#modal .end').insertAdjacentHTML(
+    'beforebegin',
+    '<label>' +
+      t(
+        'Quy tắc theo trang · tên miền | nhóm | KB/s | proxy',
+        'Site rules · hostname | category | KB/s | proxy',
+      ) +
+      '<textarea rows="4" id="rules" placeholder="example.com | Media | 2048 | socks5://localhost:1080&#10;* | Other | 0 |">' +
+      esc(localStorage.rules) +
+      '</textarea></label><small>' +
+      t(
+        'Áp dụng dòng khớp đầu tiên cho tác vụ mới. Dùng * cho mọi trang. Không lưu mật khẩu ở đây.',
+        'First match on new jobs. Use * for all hosts. Do not store passwords here.',
+      ) +
+      '</small>',
+  )
+}
+function details(j) {
+  dialog(
+    labels.details,
+    '<dl>' +
+      Object.entries({
+        [t('Tệp', 'File')]: j.name,
+        URL: j.source,
+        [t('Đích', 'Destination')]: j.dir,
+        [t('Trạng thái', 'Status')]: statuses[j.status] + ' · ' + bytes(j.bytes) + ' · ' + j.message,
+        [t('Nhóm', 'Category')]: j.category,
+        Protocol: j.mode,
+        'KB/s': j.limit || '∞',
+      })
+        .map(([k, v]) => '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>')
+        .join('') +
+      '</dl><div class="end">' +
+      button('show', 'folder-open', undefined, '', j.id) +
+      (['paused', 'error'].includes(j.status) ? button('edit', 'pencil', undefined, 'primary', j.id) : '') +
+      '</div>',
+  )
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]')
+  if (!b) return
+  const { act, id } = b.dataset,
+    j = data.jobs.find((j) => j.id === +id)
+  try {
+    switch (act) {
+      case 'filter':
+        filter = id
+        nav()
+        render()
+        break
+      case 'add':
+        addDialog()
+        break
+      case 'edit': {
+        const headers = await invoke('headers', { id: j.id })
+        addDialog(j)
+        $('#headers').value = headers
+        if (j.private_headers) $('#modal details').open = true
+        break
+      }
+      case 'details':
+        details(j)
+        break
+      case 'theme':
+        localStorage.theme = document.documentElement.classList.toggle('dark') ? 'dark' : 'light'
+        break
+      case 'settings':
+        settings()
+        break
+      case 'close':
+        modal.close()
+        break
+      case 'tools':
+        showTools()
+        break
+      case 'remote':
+        await window.showRemote()
+        break
+      case 'server':
+        await window.showServer()
+        break
+      case 'browse':
+      case 'torrent': {
+        const paths = await invoke('pick', { kind: act === 'browse' ? 'folder' : 'files' })
+        if (paths.length) {
+          if (act === 'browse') $('#dir').value = paths[0]
+          else $('#urls').value = [$('#urls').value, ...paths].filter(Boolean).join('\n')
+        }
+        break
+      }
+      case 'finish':
+      case 'pauseAll':
+      case 'resumeAll':
+      case 'pause':
+      case 'resume':
+      case 'remove':
+      case 'show': {
+        const op = act.replace('All', '')
+        if (
+          op === 'remove' &&
+          !confirm(
+            t(
+              'Xóa tác vụ khỏi danh sách? Tệp trên đĩa được giữ lại.',
+              'Remove task? Files on disk will be kept.',
+            ),
+          )
+        )
+          return
+        const ids = id
+          ? [+id]
+          : data.jobs
+              .filter((j) =>
+                (op === 'pause' ? ['running', 'queued'] : ['paused', 'error']).includes(j.status),
+              )
+              .map((j) => j.id)
+        await invoke('control', { ids, op })
+        await refresh()
+        break
+      }
+    }
+  } catch (e) {
+    toast(e)
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && !document.querySelector('dialog[open]')) {
+    if (e.key === 'n') {
+      e.preventDefault()
+      addDialog()
+    }
+    if (e.key === 'f') {
+      e.preventDefault()
+      $('#search').focus()
+    }
+  }
+})
+update()
+refresh()
+  .then(async () => {
+    const startup = await invoke('startup')
+    if (!startup) return
+    const [job, headers] = startup
+    addDialog()
+    $('#urls').value = job.source
+    $('#name').value = job.name
+    $('#dir').value = job.dir || data.dir
+    $('#headers').value = headers
+    $('#proxy').value = job.proxy
+    if (headers || job.proxy) $('#modal details').open = true
+  })
+  .catch(toast)
+setInterval(refresh, 700)

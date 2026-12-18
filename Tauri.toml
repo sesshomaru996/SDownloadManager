@@ -1,0 +1,15 @@
+productName="FluxDown"
+version="0.1.0"
+identifier="app.fluxdown.desktop"
+[build]
+frontendDist="ui"
+[[app.windows]]
+title="FluxDown"
+width=1190
+height=770
+minWidth=800
+minHeight=570
+[app.security]
+csp="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+[app]
+withGlobalTauri=true

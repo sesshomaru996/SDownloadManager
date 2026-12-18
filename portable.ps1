@@ -1,0 +1,19 @@
+$ErrorActionPreference='Stop'
+Set-Location $PSScriptRoot
+if (!(Test-Path target/release/rclone.exe) -or !(Test-Path target/release/aria2c.exe)) { .\engines.ps1 }
+cargo build --locked --release
+if ($LASTEXITCODE) {throw 'Build failed'}
+$dir="target/FluxDown"
+New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
+Copy-Item target/release/fluxdown.exe,target/release/aria2c.exe,target/release/rclone.exe,README.md $dir
+Copy-Item extension $dir -Recurse -Force
+Copy-Item ui/Lucide-LICENSE.txt "$dir/licenses/"
+Copy-Item target/engines/aria2c/*/COPYING "$dir/licenses/aria2.txt"
+Copy-Item target/engines/aria2c/*/LICENSE.OpenSSL "$dir/licenses/"
+Copy-Item target/engines/rclone/*/README.txt "$dir/licenses/rclone.txt"
+$ffmpeg=Get-Item (Get-Command ffmpeg.exe).Source
+Copy-Item $ffmpeg.FullName $dir
+$license=Join-Path $ffmpeg.Directory.Parent.FullName 'LICENSE'
+if(Test-Path $license){Copy-Item $license "$dir/licenses/ffmpeg.txt"}
+Compress-Archive -Path $dir -DestinationPath target/FluxDown-win64.zip -Force -CompressionLevel Fastest
+Get-FileHash target/FluxDown-win64.zip
