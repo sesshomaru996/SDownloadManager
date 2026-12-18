@@ -4,6 +4,7 @@ window.showRemote = function () {
   d.setAttribute('aria-labelledby', 'remote-heading')
   const glyph = (name) => `<svg aria-hidden="true"><use href="icons.svg#${name}"></use></svg>`
   const actions = {
+    create: t('Thêm máy chủ', 'Add server'),
     mkdir: t('Thư mục mới', 'New folder'),
     rename: t('Đổi tên', 'Rename'),
     copy: t('Tạo bản sao', 'Duplicate'),
@@ -34,7 +35,7 @@ window.showRemote = function () {
     #remote-browser [role=status]{margin:12px 0 0;white-space:pre-line;max-height:110px;overflow:auto}
     #remote-browser .rf-note.failure{color:var(--danger)}
   </style>
-  <div class="rf"><h2 id="remote-heading">${t('Tệp từ xa', 'Remote files')}</h2>${button('refresh', 'refresh-cw')}${button('close', 'x')}</div>
+  <div class="rf"><h2 id="remote-heading">${t('Tệp từ xa', 'Remote files')}</h2>${button('create', 'plus', true)}${button('refresh', 'refresh-cw')}${button('close', 'x')}</div>
   <fieldset disabled>
     <div class="rf"><select aria-label="Remote"></select><input type="search" placeholder="${searchHint}" aria-label="${searchHint}"></div>
     <div class="rf">${button('up', 'arrow-up')}<span class="rf-path"></span>${button('mkdir', 'plus', true)}${button('files', 'file', true)}${button('folder', 'folder-open', true)}</div>
@@ -80,7 +81,7 @@ window.showRemote = function () {
   async function perform(fn) {
     if (busy) return
     busy = true
-    find('fieldset').disabled = find('[data-op=refresh]').disabled = true
+    find('fieldset').disabled = find('[data-op=create]').disabled = find('[data-op=refresh]').disabled = true
     message(t('Đang xử lý…', 'Working…'))
     try {
       await fn()
@@ -89,7 +90,7 @@ window.showRemote = function () {
     } finally {
       busy = false
       find('fieldset').disabled = !select.value
-      find('[data-op=refresh]').disabled = false
+      find('[data-op=create]').disabled = find('[data-op=refresh]').disabled = false
     }
   }
   function render() {
@@ -134,8 +135,7 @@ window.showRemote = function () {
       message((cached ? t('Đang dùng bản lưu. ', 'Using cached listing. ') : '') + String(e), true)
     }
   }
-  async function refresh() {
-    const previous = select.value
+  async function refresh(previous = select.value) {
     const remotes = (await tool('remotes')).split(/\r?\n/).filter(Boolean)
     select.replaceChildren(...remotes.map((name) => new Option(name, name)))
     if (remotes.includes(previous)) select.value = previous
@@ -144,11 +144,111 @@ window.showRemote = function () {
       list.textContent = find('.rf-path').textContent = ''
       message(
         t(
-          'Chưa có kết nối. Tại thư mục FluxDown, chạy .\\rclone.exe config để thêm FTP, FTPS, WebDAV hoặc SFTP, rồi bấm Làm mới.',
-          'No connections. In the FluxDown folder, run .\\rclone.exe config to add FTP, FTPS, WebDAV or SFTP, then refresh.',
+          'Chưa có kết nối. Chọn Thêm máy chủ để kết nối FTP, FTPS, SFTP hoặc WebDAV.',
+          'No connections. Choose Add server to connect via FTP, FTPS, SFTP or WebDAV.',
         ),
       )
     } else await load()
+  }
+  function addServer() {
+    const modal = document.createElement('dialog')
+    modal.setAttribute('aria-labelledby', 'server-heading')
+    modal.innerHTML = `<form autocomplete="off">
+      <h2 id="server-heading">${actions.create}</h2>
+      <div class="grid">
+        <label>${t('Tên kết nối', 'Connection name')}<input name="profile" autofocus required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\\-]{1,63}" maxlength="64" placeholder="my-server" aria-describedby="profile-help"></label>
+        <label>${t('Giao thức', 'Protocol')}<select name="protocol">
+          <option value="ftpes">FTPS (Explicit)</option><option value="ftps">FTPS (Implicit)</option>
+          <option value="ftp">FTP</option><option value="sftp">SFTP</option><option value="webdav">WebDAV</option>
+        </select></label>
+      </div>
+      <small class="muted" id="profile-help">${t('Tên gồm 2–64 ký tự A–Z, a–z, 0–9, _ hoặc -, không bắt đầu bằng -.', 'Use 2–64 letters (A–Z, a–z), digits, _ or -, without a leading dash.')}</small>
+      <div id="remote-endpoint" class="grid">
+        <label><span></span><input name="address" required spellcheck="false"></label>
+        <label>${t('Cổng', 'Port')}<input name="port" type="number" min="1" max="65535" required></label>
+      </div>
+      <div id="remote-key">
+        <label>${t('Tệp xác minh máy chủ', 'Host verification file')}<input name="known_hosts" readonly placeholder="known_hosts"></label>
+        <button type="button">${t('Chọn tệp', 'Choose file')}</button>
+      </div>
+      <div class="grid">
+        <label>${t('Tài khoản', 'Username')}<input name="user" required autocomplete="username" spellcheck="false"></label>
+        <label>${t('Mật khẩu', 'Password')}<input name="password" type="password" required autocomplete="new-password"></label>
+      </div>
+      <p class="error" id="remote-warning">${t('Kết nối không mã hóa. Chỉ sử dụng trên mạng tin cậy.', 'Unencrypted connection. Use only on a trusted network.')}</p>
+      <small class="muted">${t('Mật khẩu được lưu trong cấu hình rclone dưới dạng có thể khôi phục.', 'Passwords are stored reversibly in the rclone configuration.')}</small>
+      <p role="status"></p>
+      <div class="end"><button type="button">${t('Hủy', 'Cancel')}</button>
+        <button class="primary">${t('Kiểm tra và lưu', 'Test and save')}</button></div>
+    </form>`
+    const form = modal.querySelector('form')
+    const { profile, protocol, address, port, user, password, known_hosts } = form.elements
+    const report = form.querySelector('[role=status]')
+    const warn = () => {
+      form.querySelector('#remote-warning').hidden =
+        protocol.value !== 'ftp' && !(protocol.value === 'webdav' && /^http:/i.test(address.value))
+    }
+    address.oninput = warn
+    protocol.onchange = () => {
+      const dav = protocol.value === 'webdav'
+      form.querySelector('#remote-endpoint').classList.toggle('grid', !dav)
+      form.querySelector('#remote-key').hidden = protocol.value !== 'sftp'
+      address.previousElementSibling.textContent = dav ? 'WebDAV URL' : t('Máy chủ', 'Host')
+      address.placeholder = dav ? 'https://example.org/dav/' : 'ftp.example.org'
+      address.type = dav ? 'url' : 'text'
+      port.parentElement.hidden = port.disabled = dav
+      port.value = { ftps: 990, sftp: 22 }[protocol.value] || 21
+      warn()
+    }
+    protocol.onchange()
+    form.querySelector('#remote-key button').onclick = async () => {
+      try {
+        const [file] = await invoke('pick', { kind: 'files' })
+        if (file) known_hosts.value = file
+      } catch (e) { report.textContent = String(e) }
+    }
+    form.querySelector('.end button').onclick = () => modal.close()
+    modal.onclose = () => modal.remove()
+    const submit = form.querySelector('.primary')
+    modal.oncancel = (e) => { if (submit.disabled) e.preventDefault() }
+    form.onsubmit = async (e) => {
+      e.preventDefault()
+      if (submit.disabled) return
+      report.className = 'error'
+      const name = profile.value.trim()
+      if ([...select.options].some((o) => o.value.toLowerCase() === name.toLowerCase() + ':')) {
+        report.textContent = t('Tên kết nối đã tồn tại.', 'This connection name already exists.')
+        return profile.focus()
+      }
+      if (protocol.value === 'sftp' && !known_hosts.value) {
+        report.textContent = t('Hãy chọn tệp known_hosts.', 'Choose a known_hosts file.')
+        return
+      }
+      const controls = form.querySelectorAll(':enabled')
+      controls.forEach((el) => { el.disabled = true })
+      report.className = 'status'
+      report.textContent = t('Đang kiểm tra kết nối…', 'Testing connection…')
+      try {
+        await invoke('create_remote', { connection: {
+          name, protocol: protocol.value, address: address.value.trim(), port: Number(port.value),
+          user: user.value.trim(), password: password.value, known_hosts: known_hosts.value,
+        } })
+        modal.close()
+        path = []
+        await perform(() => refresh(name + ':'))
+      } catch (err) {
+        report.className = 'error'
+        report.textContent = ({
+          connection_failed: t('Không thể đọc thư mục gốc. Kiểm tra địa chỉ, tài khoản và xác minh máy chủ.', 'Cannot list the root folder. Check the address, credentials and server verification.'),
+          duplicate_remote: t('Tên kết nối đã tồn tại.', 'This connection name already exists.'),
+          save_failed: t('Không thể lưu cấu hình rclone.', 'Unable to save the rclone configuration.'),
+        })[err] || String(err)
+      } finally {
+        controls.forEach((el) => { el.disabled = false })
+      }
+    }
+    document.body.append(modal)
+    modal.showModal()
   }
   function ask(op, name) {
     const form = document.createElement('dialog')
@@ -203,6 +303,7 @@ window.showRemote = function () {
     const op = e.target.closest('[data-op]')?.dataset.op
     if (!op) return
     if (op === 'close') return d.close()
+    if (op === 'create') return addServer()
     const name = entries[e.target.closest('[data-index]')?.dataset.index]?.Name || ''
     perform(async () => {
       if (op === 'refresh') return refresh()

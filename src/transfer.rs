@@ -30,13 +30,39 @@ fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
 }
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+#[derive(Debug)]
+pub enum Failure {
+    Retry(String),
+    Stop(String),
+}
+impl From<String> for Failure {
+    fn from(s: String) -> Self {
+        Self::Stop(s)
+    }
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        Self::Stop(s.into())
+    }
+}
+type Transfer = Result<(), Failure>;
+fn request_error(e: ureq::Error) -> Failure {
+    match e {
+        ureq::Error::StatusCode(408 | 425 | 429 | 500 | 502 | 503 | 504)
+        | ureq::Error::Io(_)
+        | ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound => Failure::Retry(err(e)),
+        _ => Failure::Stop(err(e)),
+    }
+}
 pub fn command(name: &str) -> Command {
     let local = std::env::current_exe()
         .unwrap()
@@ -67,7 +93,11 @@ fn update(q: &Shared, id: u64, f: impl FnOnce(&mut Job)) -> Answer<()> {
     if !matches!(j.status.as_str(), "running" | "finishing") {
         return Err("Paused".into());
     }
+    let http = j.mode == "http";
+    let before = if http { j.received } else { j.bytes };
     f(j);
+    let after = if http { j.received } else { j.bytes };
+    s.record_traffic(http, after.saturating_sub(before));
     Ok(())
 }
 struct Meter {
@@ -81,11 +111,45 @@ impl Meter {
             j.bytes = n;
             if t > 0.4 {
                 j.speed = (n.saturating_sub(self.bytes) as f64 / t) as u64;
+                j.peak_speed = j.peak_speed.max(j.speed);
                 self.bytes = n;
                 self.time = Instant::now()
             }
         })
     }
+}
+// Serialize only the rate reservations, never disk/network I/O or the wait.
+fn pace(q: &Shared, j: &Job, size: usize, ready: &mut Instant) -> Answer<()> {
+    let now = Instant::now();
+    let cost = |rate: u32| Duration::from_secs_f64(size as f64 / (rate as f64 * 1024.));
+    if j.limit > 0 {
+        *ready = (*ready).max(now) + cost(j.limit);
+    }
+    let until = {
+        let mut state = q.lock().unwrap();
+        let budget = state.http_budget();
+        if budget > 0 {
+            let deadline = state.http_ready.unwrap_or(now).max(now) + cost(budget);
+            state.http_ready = Some(deadline);
+            deadline.max(*ready)
+        } else {
+            *ready
+        }
+    };
+    let mut remaining = until.saturating_duration_since(Instant::now());
+    let throttled = remaining > Duration::from_millis(15);
+    if throttled {
+        update(q, j.id, |item| item.stage = "throttled".into())?;
+    }
+    while !remaining.is_zero() {
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+        update(q, j.id, |_| {})?;
+        remaining = until.saturating_duration_since(Instant::now());
+    }
+    if throttled {
+        update(q, j.id, |item| item.stage = "downloading".into())?;
+    }
+    Ok(())
 }
 fn proxy_plan(j: &Job) -> Vec<&str> {
     let mut list = j
@@ -108,7 +172,7 @@ fn proxy_plan(j: &Job) -> Vec<&str> {
     }
     list
 }
-fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -> Answer<()> {
+fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -> Transfer {
     if !matches!(
         url::Url::parse(url).map_err(err)?.scheme(),
         "http" | "https"
@@ -141,7 +205,7 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
                 | "transfer-encoding"
                 | "accept-encoding"
         ) {
-            return Err(format!("Reserved: {k}"));
+            return Err(format!("Reserved: {k}").into());
         }
         req = req.header(k.trim(), v.trim())
     }
@@ -159,7 +223,7 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
             .header("Range", format!("bytes={offset}-"))
             .header("If-Range", &j.validator)
     }
-    let res = req.call().map_err(err)?;
+    let res = req.call().map_err(request_error)?;
     let header = |k: &str| {
         res.headers()
             .get(k)
@@ -182,7 +246,7 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
             let (_, size) = range.split_once('/').ok_or("Missing size")?;
             (offset, Some(size.parse().map_err(err)?))
         }
-        code => return Err(format!("HTTP {code}")),
+        code => return Err(format!("HTTP {code}").into()),
     };
     let mut file = if start > 0 {
         File::options().append(true).open(part)
@@ -198,35 +262,49 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
         };
         item.total = total.unwrap_or(0);
         item.bytes = start;
+        item.offset = start;
+        item.connections = 1;
+        item.received = 0;
+        item.written = 0;
+        item.stage = "downloading".into();
     })?;
     q.lock().unwrap().save()?;
     let mut reader = res.into_body().into_reader();
-    let now = Instant::now();
-    let mut meter = Meter {
-        time: now,
-        bytes: start,
-    };
     let mut n = start;
     let mut buf = [0u8; 65536];
+    let mut ready = Instant::now();
     loop {
-        let size = reader.read(&mut buf).map_err(err)?;
+        let chunk = {
+            let state = q.lock().unwrap();
+            let rate = [state.http_budget(), j.limit]
+                .into_iter()
+                .filter(|r| *r > 0)
+                .min();
+            rate.map_or(buf.len(), |r| (r as usize * 128).min(buf.len()))
+        };
+        let size = reader
+            .read(&mut buf[..chunk])
+            .map_err(|e| Failure::Retry(err(e)))?;
         if size == 0 {
             break;
         }
+        update(q, j.id, |item| {
+            item.received += size as u64;
+            "writing".clone_into(&mut item.stage);
+        })?;
         file.write_all(&buf[..size]).map_err(err)?;
         n += size as u64;
-        meter.tick(q, j.id, n)?;
-        if j.limit > 0 {
-            let target = (n - start) as f64 / (j.limit as f64 * 1024.);
-            while now.elapsed().as_secs_f64() < target {
-                thread::sleep(Duration::from_millis(40));
-                update(q, j.id, |_| {})?;
-            }
-        }
+        update(q, j.id, |item| {
+            item.written += size as u64;
+            item.bytes = n;
+            "downloading".clone_into(&mut item.stage);
+        })?;
+        pace(q, j, size, &mut ready)?;
     }
+    update(q, j.id, |item| item.stage = "syncing".into())?;
     file.sync_all().map_err(err)?;
     if total.is_some_and(|t| t != n) {
-        return Err(format!("Incomplete: {n} bytes"));
+        return Err(Failure::Retry(format!("Incomplete: {n} bytes")));
     }
     Ok(())
 }
@@ -247,10 +325,58 @@ fn folder_size(path: &Path) -> u64 {
         .map(|e| folder_size(&e.path()))
         .sum()
 }
-fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
+#[derive(Clone, Copy)]
+struct Progress {
+    bytes: u64,
+    total: u64,
+    connections: u32,
+    speed: u64,
+}
+fn aria_progress(line: &str) -> Option<Progress> {
+    let mut fields = line
+        .trim()
+        .strip_prefix("[#")?
+        .trim_end_matches(']')
+        .split_whitespace();
+    let gid = fields.next()?;
+    if !gid.bytes().all(|n| n.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (n, total) = fields.next()?.split_once("B/")?;
+    let connections = fields.find_map(|f| f.strip_prefix("CN:"))?;
+    let speed = fields.find_map(|f| f.strip_prefix("DL:"))?;
+    Some(Progress {
+        bytes: n.parse().ok()?,
+        total: total.split_once('B')?.0.parse().ok()?,
+        connections: connections.parse().ok()?,
+        speed: speed.strip_suffix('B')?.parse().ok()?,
+    })
+}
+fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
+    let limit = if j.effective_limit == 0 {
+        j.limit
+    } else {
+        j.effective_limit
+    };
+    let aria = matches!(j.mode.as_str(), "multi" | "torrent" | "metadata");
+    let aria_command = || {
+        let mut cmd = command("aria2c");
+        cmd.args([
+            "--human-readable=false",
+            "--enable-color=false",
+            "--show-console-readout=true",
+            "--truncate-console-readout=false",
+            "--summary-interval=1",
+            "--console-log-level=warn",
+            "--max-tries=1",
+        ])
+        .arg(format!("--max-overall-download-limit={limit}K"));
+        cmd
+    };
     let mut cmd = match j.mode.as_str() {
         "multi" => {
-            let mut c = command("aria2c");
+            let connections = q.lock().unwrap().prefs.connections;
+            let mut c = aria_command();
             c.args([
                 "--no-conf",
                 "--file-allocation=none",
@@ -259,15 +385,14 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
                 "--follow-torrent=false",
                 "--follow-metalink=false",
                 "--continue=true",
-                "-x8",
-                "-s8",
+                &format!("-x{connections}"),
+                &format!("-s{connections}"),
                 "-k1M",
                 "-d",
             ])
             .arg(&j.dir)
             .arg("-o")
-            .arg(part.file_name().unwrap())
-            .arg(format!("--max-download-limit={}K", j.limit));
+            .arg(part.file_name().unwrap());
             if !j.proxy.is_empty() {
                 c.arg(format!("--all-proxy={}", j.proxy));
             }
@@ -296,8 +421,8 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
                 "-o",
             ])
             .arg(part);
-            if j.limit > 0 {
-                c.args(["--limit-rate", &format!("{}K", j.limit)]);
+            if limit > 0 {
+                c.args(["--limit-rate", &format!("{}K", limit)]);
             }
             if !j.proxy.is_empty() {
                 c.arg("--proxy").arg(&j.proxy);
@@ -322,7 +447,7 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
             c
         }
         "torrent" | "metadata" => {
-            let mut c = command("aria2c");
+            let mut c = aria_command();
             c.args([
                 "--no-conf",
                 "--file-allocation=none",
@@ -334,7 +459,6 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
             ])
             .arg(format!("--dir={}", part.display()))
             .arg(format!("--seed-time={}", j.seed))
-            .arg(format!("--max-download-limit={}K", j.limit))
             .arg(format!("--max-upload-limit={}K", j.upload));
             if !j.trackers.is_empty() {
                 c.arg(format!("--bt-tracker={}", j.trackers));
@@ -352,8 +476,11 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
             remote(&j.source)?;
             let mut c = command("rclone");
             c.args(["copy", "--immutable", "--create-empty-src-dirs"]);
-            if j.limit > 0 {
-                c.arg("--bwlimit").arg(format!("{}k", j.limit));
+            if j.mode == "remote" {
+                c.arg("--retries=1");
+            }
+            if limit > 0 {
+                c.arg("--bwlimit").arg(format!("{}k", limit));
             }
             if j.mode == "upload" {
                 c.arg(&j.dir).arg(&j.source);
@@ -371,17 +498,33 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::null())
+        .stdout(if aria { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
     let _guard = guard(&child).map_err(|e| {
         let _ = child.kill();
+        let _ = child.wait();
         err(e)
     })?;
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(None));
+    if let Some(out) = child.stdout.take() {
+        let progress = progress.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
+                for row in line.split(|b| *b == b'\r') {
+                    if let Some(data) = std::str::from_utf8(row).ok().and_then(aria_progress) {
+                        *progress.lock().unwrap() = Some(data);
+                    }
+                }
+            }
+        });
+    }
+    let mut io_time = Instant::now();
+    let mut io_bytes = 0u64;
     let mut meter = Meter {
         time: Instant::now(),
-        bytes: 0,
+        bytes: j.bytes,
     };
     loop {
         let status = child.try_wait().map_err(err)?;
@@ -395,12 +538,41 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
         {
             let _ = child.stdin.take().unwrap().write_all(b"q\n");
         }
-        let n = if j.mode == "upload" {
-            0
-        } else {
-            folder_size(part)
-        };
-        if meter.tick(q, j.id, n).is_err() {
+        let mut io = windows_sys::Win32::System::Threading::IO_COUNTERS::default();
+        let got_io = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessIoCounters(
+                child.as_raw_handle(),
+                &mut io,
+            )
+        } != 0;
+        let stats = *progress.lock().unwrap();
+        let ok = update(q, j.id, |item| {
+            if item.status == "finishing" {
+                item.stage = "saving".into();
+            } else {
+                item.stage = "downloading".into();
+            }
+            if got_io {
+                item.io_written = io.WriteTransferCount;
+                let t = io_time.elapsed().as_secs_f64();
+                if t > 0.4 {
+                    item.io_write_speed =
+                        (item.io_written.saturating_sub(io_bytes) as f64 / t) as u64;
+                    io_bytes = item.io_written;
+                    io_time = Instant::now();
+                }
+            }
+            if let Some(data) = stats {
+                item.bytes = data.bytes;
+                item.total = data.total;
+                item.connections = data.connections;
+                item.speed = data.speed;
+                item.peak_speed = item.peak_speed.max(data.speed);
+            }
+        });
+        // A partially populated sparse file may already have the final length.
+        let measure = j.mode != "upload" && (!aria || status.is_some_and(|s| s.success()));
+        if ok.is_err() || (measure && meter.tick(q, j.id, folder_size(part)).is_err()) {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Paused".into());
@@ -409,13 +581,19 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Answer<()> {
             return if s.success() {
                 Ok(())
             } else {
-                Err(format!("{program}: {s}"))
+                let msg = format!("{program}: {s}");
+                match (j.mode.as_str(), s.code()) {
+                    ("multi" | "torrent" | "metadata", Some(2 | 5 | 6 | 19 | 29))
+                    | ("ftp", Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56))
+                    | ("remote", Some(5)) => Err(Failure::Retry(msg)),
+                    _ => Err(Failure::Stop(msg)),
+                }
             };
         }
         thread::sleep(Duration::from_millis(500))
     }
 }
-pub fn run(q: &Shared, j: &Job) -> Answer<()> {
+pub fn run(q: &Shared, j: &Job) -> Transfer {
     if j.mode == "upload" {
         return external(q, j, Path::new(""));
     }
@@ -430,7 +608,10 @@ pub fn run(q: &Shared, j: &Job) -> Answer<()> {
         let mut retry = false;
         'outer: for url in std::iter::once(&j.source).chain(&j.mirrors) {
             for proxy in proxy_plan(j) {
-                update(q, j.id, |_| {})?;
+                update(q, j.id, |item| {
+                    item.stage = "connecting".into();
+                    item.connections = 0;
+                })?;
                 result = http(q, j, &part, url, proxy, retry);
                 if result.is_ok() {
                     break 'outer;
@@ -442,16 +623,33 @@ pub fn run(q: &Shared, j: &Job) -> Answer<()> {
     } else {
         external(q, j, &part)?
     }
-    update(q, j.id, |_| {})?;
+    update(q, j.id, |item| item.stage = "saving".into())?;
     if dest.exists() {
         return Err("Đích đã tồn tại".into());
     }
     // MoveFileW fails atomically if another process created the destination.
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     if unsafe { MoveFileW(wide(&part).as_ptr(), wide(&dest).as_ptr()) } == 0 {
-        return Err(err(std::io::Error::last_os_error()));
+        return Err(err(std::io::Error::last_os_error()).into());
     }
     Ok(())
+}
+#[test]
+fn retryable_errors_and_aria_metrics() {
+    assert!(matches!(
+        request_error(ureq::Error::StatusCode(503)),
+        Failure::Retry(_)
+    ));
+    assert!(matches!(
+        request_error(ureq::Error::StatusCode(401)),
+        Failure::Stop(_)
+    ));
+    let p = aria_progress("[#001e0a 327680B/1048576B(31%) CN:1 DL:330655B ETA:2s]").unwrap();
+    assert_eq!(
+        (p.bytes, p.total, p.connections, p.speed),
+        (327680, 1048576, 1, 330655)
+    );
+    assert!(aria_progress("FILE: foo").is_none());
 }
 #[test]
 fn proxy_modes() {

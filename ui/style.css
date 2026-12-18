@@ -533,3 +533,63 @@ dt {
       color 0.15s;
   }
 }
+#modal:has(.preferences) {
+  width: min(810px, 96vw);
+}
+.preferences {
+  display: grid;
+  grid-template-columns: 185px minmax(0, 1fr);
+  border-block: 1px solid var(--line);
+  height: min(525px, 91vh - 166px);
+}
+.preferences nav {
+  border-right: 1px solid var(--line);
+  padding: 14px 12px 0 0;
+}
+.preferences nav button {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  color: var(--muted);
+  margin-bottom: 4px;
+  min-height: 44px;
+}
+.preferences nav [aria-pressed=true] {
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.panels {
+  overflow: auto;
+  padding: 16px 10px 20px 22px;
+}
+.panels h3 { font-size: 16px }
+.panels h3:not(:first-child) { margin-top: 16px }
+.panels .grid label { margin-top: 7px }
+.panels p { font-size: 13px; margin: 8px 0 14px }
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  min-height: 32px;
+  margin: 4px 0;
+}
+.option input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.siteRule {
+  display: grid;
+  grid-template-columns: 1fr 1fr 90px 40px;
+  column-gap: 10px;
+  padding: 0 0 12px;
+  border-top: 1px solid var(--line);
+}
+.siteRule label:nth-child(4) { grid-column: 1 / 4 }
+.siteRule button { align-self: end; margin-bottom: 4px }
+.siteRule button:hover { color: var(--danger) }
+button.sharing[data-count]::after { content: attr(data-count) }

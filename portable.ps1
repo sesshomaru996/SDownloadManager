@@ -7,6 +7,7 @@ $dir="target/FluxDown"
 New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
 Copy-Item target/release/fluxdown.exe,target/release/aria2c.exe,target/release/rclone.exe,README.md $dir
 Copy-Item extension $dir -Recurse -Force
+Copy-Item docs $dir -Recurse -Force
 Copy-Item ui/Lucide-LICENSE.txt "$dir/licenses/"
 Copy-Item target/engines/aria2c/*/COPYING "$dir/licenses/aria2.txt"
 Copy-Item target/engines/aria2c/*/LICENSE.OpenSSL "$dir/licenses/"

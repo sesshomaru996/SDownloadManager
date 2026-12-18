@@ -122,6 +122,23 @@ fn magnet(mut data: &[u8]) -> Option<String> {
     None
 }
 #[tauri::command]
+pub fn open_extension() -> Answer<()> {
+    let exe = std::env::current_exe().map_err(err)?;
+    let mut dir = exe.with_file_name("extension");
+    if !dir.join("manifest.json").is_file() {
+        // Cargo builds run under target/{debug,release}.
+        dir = exe.with_file_name("../../extension");
+        if !dir.join("manifest.json").is_file() {
+            return Err("Missing extension/manifest.json".into());
+        }
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(dir)
+        .spawn()
+        .map_err(err)?;
+    Ok(())
+}
+#[tauri::command]
 pub async fn pick(kind: String) -> Answer<Vec<PathBuf>> {
     let dialog = rfd::AsyncFileDialog::new();
     let files = match kind.as_str() {

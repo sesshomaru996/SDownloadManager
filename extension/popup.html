@@ -5,12 +5,14 @@
     <title>FluxDown</title>
     <link rel="stylesheet" href="popup.css" />
     <script defer src="collect.js"></script>
+    <script defer src="capture.js"></script>
     <script defer src="popup.js"></script>
   </head>
   <body>
     <header>
       <img src="icon.png" alt="" width="30" height="30" />
       <strong>FluxDown</strong>
+      <button id="settings" aria-controls="connection" aria-expanded="false"></button>
       <button id="lang"></button>
       <button id="scan">
         <svg
@@ -28,27 +30,47 @@
         </svg>
       </button>
     </header>
-    <div class="filters">
-      <input id="query" type="search" autofocus />
-      <select id="filter"></select>
-    </div>
-    <label class="all"><input type="checkbox" id="all" /><span id="count"></span></label>
-    <main></main>
-    <details>
-      <summary>FluxDown · HTTP</summary>
+    <section id="results">
       <div class="filters">
-        <input
-          type="password"
-          id="endpoint"
-          autocomplete="off"
-          placeholder="http://127.0.0.1:…/"
-          aria-label="FluxDown URL"
-        /><button id="send"></button>
+        <input id="query" type="search" autofocus />
+        <select id="filter"></select>
       </div>
-    </details>
+      <label class="all"><input type="checkbox" id="all" /><span id="count"></span></label>
+      <main></main>
+      <div class="actions">
+        <button id="send"></button>
+        <button id="copy"></button>
+      </div>
+    </section>
+    <form id="connection" hidden>
+      <label for="method" id="methodLabel"></label>
+      <select id="method">
+        <option value="native">Chrome · Native Messaging</option>
+        <option value="http">HTTP · 127.0.0.1</option>
+      </select>
+      <p id="hint"></p>
+      <div id="manual" hidden>
+        <label for="endpoint" id="endpointLabel"></label>
+        <input type="password" id="endpoint" autocomplete="off" placeholder="http://127.0.0.1:…/" />
+      </div>
+      <label><input type="checkbox" id="mediaPanel" /><span id="mediaLabel"></span></label>
+      <p id="mediaHint"></p>
+      <label><input type="checkbox" id="auto" /><span id="autoLabel"></span></label>
+      <fieldset hidden>
+        <label for="types" id="typesLabel"></label>
+        <input type="text" id="types" placeholder="zip, mp4, torrent" />
+        <label for="excluded" id="excludedLabel"></label>
+        <input type="text" id="excluded" placeholder="example.org, cdn.test" />
+        <label><input type="checkbox" id="pause" /><span id="pauseLabel"></span></label>
+        <p id="warning"></p>
+      </fieldset>
+      <div class="actions">
+        <button id="disconnect" type="button"></button>
+        <button id="save"></button>
+      </div>
+    </form>
     <footer>
       <span role="status"></span>
-      <button id="copy"></button>
     </footer>
   </body>
 </html>

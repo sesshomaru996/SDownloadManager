@@ -17,34 +17,145 @@ const all = $('#all'),
   statusText = $('[role=status]')
 const selected = new Set()
 const send = $('#send')
-send.textContent = t('Gửi để duyệt', 'Request download')
-send.onclick = async () => {
-  const endpoint = $('#endpoint').value.trim()
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}\/$/.test(endpoint)) {
-    statusText.textContent = t('Dán liên kết Chia sẻ HTTP cục bộ.', 'Paste local HTTP sharing link.')
+const form = $('#connection')
+const settings = $('#settings')
+const auto = $('#auto')
+const disconnect = $('#disconnect')
+const method = $('#method')
+const panel = $('#mediaPanel')
+const matches = ['http://*/*', 'https://*/*']
+const ids = ['fluxdown-media']
+let endpoint = ''
+const setup = t('Kết nối', 'Connect')
+settings.textContent = setup
+$('#endpointLabel').textContent = t('Liên kết riêng tư · Chia sẻ HTTP', 'Private link · HTTP sharing')
+$('#methodLabel').textContent = t('Kết nối', 'Connection')
+$('#mediaLabel').textContent = t('Hiện nút tải trên video', 'Show download controls on videos')
+$('#mediaHint').textContent = t(
+  'Cần quyền đọc trang HTTP(S). Tải lại trang video sau khi bật.',
+  'Requires HTTP(S) site access. Reload video pages after enabling.',
+)
+method.onchange = () => {
+  const manual = method.value === 'http'
+  $('#manual').hidden = !manual
+  $('#endpoint').required = manual
+  $('#hint').textContent = manual
+    ? t('Dán liên kết chia sẻ cục bộ. Chỉ lưu trong phiên này.', 'Paste the local sharing link. This session only.')
+    : t('Bật Chrome trong FluxDown → Cài đặt → Kết nối. Duyệt yêu cầu trong Chia sẻ tệp.',
+        'Enable Chrome in FluxDown → Settings → Integration. Review requests in File sharing.')
+}
+async function setPanel(enabled) {
+  const current = await api.scripting.getRegisteredContentScripts({ ids })
+  if (enabled && !current.length)
+    await api.scripting.registerContentScripts([{ id: ids[0], matches, js: ['media.js'], runAt: 'document_idle' }])
+  if (!enabled && current.length) {
+    await api.scripting.unregisterContentScripts({ ids })
+    for (const tab of await api.tabs.query({}))
+      api.tabs.sendMessage(tab.id, { op: 'media-disable' }).catch(() => {})
+  }
+}
+$('#autoLabel').textContent = t('Tự gửi URL tải xuống để duyệt', 'Forward download URLs for approval')
+$('#typesLabel').textContent = t('Đuôi tệp · để trống để nhận tất cả', 'File extensions · blank for all')
+$('#excludedLabel').textContent = t('Bỏ qua tên miền và miền con', 'Skip domains and subdomains')
+$('#pauseLabel').textContent = t('Tạm dừng bản tải gốc sau khi gửi', 'Pause browser download after sending')
+$('#warning').textContent = t(
+  'URL có thể chứa mã riêng tư. Nếu từ chối, hãy tiếp tục bản tải đã dừng trong trình duyệt. Nếu không tạm dừng, cả hai có thể cùng tải.',
+  'URLs can contain private tokens. Resume paused downloads in the browser if rejected. Otherwise both apps may download the file.',
+)
+disconnect.textContent = t('Ngắt kết nối', 'Disconnect')
+$('#save').textContent = t('Kiểm tra và lưu', 'Test and save')
+auto.onchange = () => {
+  $('fieldset').hidden = !auto.checked
+}
+function showSetup(open) {
+  form.hidden = !open
+  $('#results').hidden = scan.disabled = open
+  settings.setAttribute('aria-expanded', String(open))
+  settings.textContent = open ? t('Quay lại', 'Back') : endpoint ? t('Cài đặt', 'Settings') : setup
+  statusText.textContent = ''
+  if (open) method.focus()
+  else search.focus()
+}
+settings.onclick = () => showSetup(form.hidden)
+const tokens = (id) =>
+  $(id)
+    .value.toLowerCase()
+    .split(/[,;\s]+/)
+    .filter(Boolean)
+form.onsubmit = async (e) => {
+  e.preventDefault()
+  const rules = {
+    endpoint: method.value === 'native' ? 'native' : $('#endpoint').value.trim(),
+    auto: auto.checked,
+    pause: $('#pause').checked,
+    types: tokens('#types').map((x) => x.replace(/^\./, '')),
+    excluded: tokens('#excluded').map((x) => x.replace(/^\*\./, '')),
+  }
+  if (
+    rules.auto &&
+    (rules.types.some((x) => !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(x)) ||
+      rules.excluded.some((x) => !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(x)))
+  ) {
+    statusText.textContent = t(
+      'Kiểm tra đuôi tệp và tên miền, ví dụ: zip và example.org.',
+      'Check file types and domains, e.g. zip and example.org.',
+    )
     return
   }
-  const urls = [...selected].filter((x) => /^https?:\/\//i.test(x))
+  $('#save').disabled = disconnect.disabled = settings.disabled = true
+  statusText.textContent = t('Đang kết nối…', 'Connecting…')
+  try {
+    const native = rules.endpoint === 'native'
+    const media = panel.checked
+    const granted = await api.permissions.request({
+      origins: media ? matches : native ? [] : ['http://127.0.0.1/*'],
+      permissions: rules.auto ? ['downloads'] : [],
+    })
+    if (!granted) throw Error(t('Không được cấp quyền.', 'Permission denied.'))
+    await request(rules.endpoint)
+    await setPanel(media)
+    await api.storage.local.set({ lang: t('vi', 'en'), rules: native ? rules : { endpoint: '' } })
+    if (native) await api.storage.session.remove('rules')
+    else await api.storage.session.set({ rules })
+    endpoint = rules.endpoint
+    await api.action.setBadgeText({ text: '' })
+    showSetup(false)
+    statusText.textContent = rules.auto
+      ? t('Đã bật tự gửi URL.', 'Auto forwarding enabled.')
+      : t('Đã kết nối.', 'Connected.')
+  } catch (e) {
+    statusText.textContent = t('Chưa lưu. ', 'Not saved. ') + e.message
+  } finally {
+    $('#save').disabled = settings.disabled = false
+    disconnect.disabled = !endpoint
+  }
+}
+disconnect.onclick = async () => {
+  await api.storage.session.remove('rules')
+  await api.storage.local.set({ rules: { endpoint: '' } })
+  endpoint = $('#endpoint').value = ''
+  auto.checked = $('#pause').checked = panel.checked = false
+  await setPanel(false)
+  auto.onchange()
+  disconnect.disabled = true
+  await api.action.setBadgeText({ text: '' })
+  statusText.textContent = t('Đã ngắt kết nối.', 'Disconnected.')
+}
+send.textContent = t('Gửi để duyệt', 'Request download')
+send.onclick = async () => {
+  if (!endpoint) return showSetup(true)
+  const urls = [...selected].filter(webURL)
   send.disabled = true
   let n = 0
   try {
     if (!urls.length) throw Error('HTTP(S) only')
-    const api = globalThis.browser || chrome
-    if (!(await api.permissions.request({ origins: ['http://127.0.0.1/*'] })))
-      throw Error('Permission denied')
     for (const url of urls) {
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        body: new URLSearchParams({ url }),
-        redirect: 'error',
-        credentials: 'omit',
-        signal: AbortSignal.timeout(5000),
-      })
-      if (r.status !== 202) throw Error('HTTP ' + r.status)
+      await request(endpoint, url)
       n++
     }
     statusText.textContent = t('Chờ duyệt: ', 'Awaiting approval: ') + n + '/' + selected.size
   } catch (e) {
+    if (endpoint === 'native' && !n) showSetup(true)
     statusText.textContent = n + '/' + selected.size + ' · ' + e.message
   } finally {
     send.disabled = !selected.size
@@ -57,8 +168,9 @@ let rows = [],
 document.documentElement.lang = t('vi', 'en')
 $('#lang').textContent = t('EN', 'VI')
 $('#lang').title = t('English', 'Tiếng Việt')
-$('#lang').onclick = () => {
+$('#lang').onclick = async () => {
   localStorage.lang = t('en', 'vi')
+  await api.storage.local.set({ lang: localStorage.lang })
   location.reload()
 }
 scan.title = t('Quét lại', 'Rescan')
@@ -159,7 +271,6 @@ scan.onclick = async () => {
   scan.disabled = copy.disabled = true
   statusText.textContent = t('Đang quét…', 'Scanning…')
   try {
-    const api = globalThis.browser || chrome
     const [tab] = await api.tabs.query({ active: true, currentWindow: true })
     const [frame] = await api.scripting.executeScript({ target: { tabId: tab.id }, func: collect })
     if (!Array.isArray(frame.result)) throw Error('No results')
@@ -175,4 +286,37 @@ scan.onclick = async () => {
   scan.disabled = false
   render()
 }
-scan.click()
+async function init() {
+  settings.disabled = true
+  const [rules, badge, scripts] = await Promise.all([
+    savedRules(),
+    api.action.getBadgeText({}),
+    api.scripting.getRegisteredContentScripts({ ids }),
+  ])
+  endpoint = rules?.endpoint ?? 'native'
+  method.value = endpoint && endpoint !== 'native' ? 'http' : 'native'
+  $('#endpoint').value = method.value === 'http' ? endpoint : ''
+  method.onchange()
+  panel.checked = !!scripts.length
+  disconnect.disabled = !endpoint
+  auto.checked = !!rules?.auto
+  $('#pause').checked = !!rules?.pause
+  $('#types').value = rules?.types?.join(', ') ?? defaults.types
+  $('#excluded').value = rules?.excluded?.join(', ') ?? defaults.excluded
+  auto.onchange()
+  showSetup(false)
+  await scan.onclick()
+  settings.disabled = false
+  if (badge === '!') {
+    showSetup(true)
+    statusText.textContent = t(
+      'Gửi thất bại. Kiểm tra kết nối và liên kết.',
+      'Could not send. Check the connection and URL.',
+    )
+  } else if (badge === 'II')
+    statusText.textContent = t('Đã gửi và tạm dừng bản tải gốc.', 'Sent and paused browser download.')
+  else if (badge === 'OK')
+    statusText.textContent = t('Đang chờ duyệt trong FluxDown.', 'Awaiting approval in FluxDown.')
+  if (badge) await api.action.setBadgeText({ text: '' })
+}
+init()

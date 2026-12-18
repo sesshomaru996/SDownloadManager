@@ -6,6 +6,7 @@
     <link rel="icon" href="icon.png" />
     <title>FluxDown</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="monitor.css" />
   </head>
   <body>
     <aside>
@@ -21,9 +22,11 @@
       <div id="list"></div>
       <footer id="footer"></footer>
     </main>
-    <dialog id="modal"></dialog>
+    <dialog id="modal" aria-labelledby="modal-title"></dialog>
     <div role="status" id="toast" hidden></div>
+    <script src="monitor.js"></script>
     <script src="app.js"></script>
+    <script src="settings.js"></script>
     <script src="tools.js"></script>
     <script src="remote.js"></script>
     <script src="server.js"></script>

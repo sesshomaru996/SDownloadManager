@@ -13,14 +13,12 @@ fn setup() -> Shared {
 }
 fn enqueue(q: &Shared, source: String) -> Job {
     let mut s = q.lock().unwrap();
-    s.change(|s| {
-        s.add(Job {
-            source,
-            dir: s.dir.clone(),
-            ..Default::default()
-        })
-    })
-    .unwrap();
+    let job = Job {
+        source,
+        dir: s.dir.clone(),
+        ..Default::default()
+    };
+    s.add_batch(vec![job]).unwrap();
     s.jobs[0].status = "running".into();
     s.jobs[0].clone()
 }
@@ -41,7 +39,18 @@ fn range_and_safety() {
     assert!(transfer::run(&q, &job).is_err());
     assert!(!job.dir.join("test.bin").exists());
     let retry = q.lock().unwrap().jobs[0].clone();
+    assert_eq!((retry.received, retry.written, retry.bytes), (3, 3, 3));
     transfer::run(&q, &retry).unwrap();
+    let finished = q.lock().unwrap().jobs[0].clone();
+    assert_eq!(
+        (
+            finished.offset,
+            finished.received,
+            finished.written,
+            finished.bytes
+        ),
+        (3, 3, 3, 6)
+    );
     worker.join().unwrap();
     assert_eq!(fs::read(job.dir.join("test.bin")).unwrap(), b"abcdef");
     assert!(transfer::run(&q, &job).is_err());
@@ -49,8 +58,102 @@ fn range_and_safety() {
     assert_eq!(other.name, "test (1).bin");
     let s = q.lock().unwrap();
     let restored = Queue::load(s.path.clone(), job.dir.clone()).unwrap();
+    assert_eq!(restored.traffic.values().map(|d| d.http).sum::<u64>(), 6);
     assert!(restored.jobs.iter().all(|j| j.status == "paused"));
     fs::remove_dir_all(job.dir).unwrap()
+}
+#[test]
+fn aggregate_download_budget() {
+    use std::time::{Duration, Instant};
+    let q = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            assert!(conn.read(&mut buf).unwrap() > 0);
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: 8192\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            conn.write_all(&[7; 8192]).unwrap();
+        }
+    });
+    let a = enqueue(&q, format!("{url}/a"));
+    let b = enqueue(&q, format!("{url}/b"));
+    q.lock().unwrap().prefs.global_limit = 32;
+    let start = Instant::now();
+    thread::scope(|s| {
+        s.spawn(|| transfer::run(&q, &a).unwrap());
+        s.spawn(|| transfer::run(&q, &b).unwrap());
+    });
+    // 16 KiB shared at 32 KiB/s needs at least 500 ms, not 250 ms per task in parallel.
+    assert!(start.elapsed() >= Duration::from_millis(490));
+    server.join().unwrap();
+    fs::remove_dir_all(a.dir).unwrap();
+}
+#[test]
+fn priorities_queue_caps_reordering_and_organization() {
+    let q = setup();
+    let mut s = q.lock().unwrap();
+    s.prefs.queues.push(Lane {
+        name: "Work".into(),
+        parallel: 1,
+        days: 0,
+        start: "00:00".into(),
+        end: "00:00".into(),
+    });
+    s.prefs.dedupe = true;
+    s.prefs.organize = true;
+    s.prefs.global_limit = 300;
+    let first = Job {
+        source: "https://example.org/a.zip".into(),
+        dir: s.dir.clone(),
+        queue: "Work".into(),
+        mode: "multi".into(),
+        ..Default::default()
+    };
+    let second = Job {
+        source: "https://example.org/b.zip".into(),
+        ..first.clone()
+    };
+    let high = Job {
+        source: "https://example.org/c.zip".into(),
+        priority: 1,
+        ..first.clone()
+    };
+    let other = Job {
+        source: "https://example.org/d.zip".into(),
+        queue: "".into(),
+        ..first.clone()
+    };
+    assert_eq!(
+        s.add_batch(vec![first.clone(), first, second, high, other])
+            .unwrap(),
+        1
+    );
+    assert_eq!(s.jobs[0].dir, s.dir.join("Archives"));
+    assert_eq!(s.next, 5);
+    assert!(s.reorder(&[1, 1]).is_err());
+    assert!(s.reorder(&[1, 3]).is_err());
+    assert!(s.reorder(&[1, 4]).is_err());
+    s.reorder(&[2, 1]).unwrap();
+    let next = s.next_job().unwrap();
+    assert_eq!(next.id, 3);
+    assert_eq!(next.effective_limit, 100);
+    next.status = "running".into();
+    assert_eq!(s.http_budget(), 200);
+    assert_eq!(s.next_job().unwrap().id, 4);
+    let mut prefs = s.prefs.clone();
+    prefs.global_limit = 400;
+    assert!(s.validate_prefs(&prefs).is_err());
+    s.jobs.iter_mut().find(|j| j.id == 3).unwrap().status = "done".into();
+    assert_eq!(s.next_job().unwrap().id, 2);
+    prefs.queues.clear();
+    assert!(s.validate_prefs(&prefs).is_err());
+    fs::remove_dir_all(&s.dir).unwrap();
 }
 #[test]
 fn batch_rollback_and_secret() {
@@ -63,21 +166,83 @@ fn batch_rollback_and_secret() {
         headers: "Cookie: private".into(),
         ..Default::default()
     };
-    assert!(
-        s.change(|s| {
-            s.add(job.clone())?;
-            s.add(Job::default())
-        })
-        .is_err()
-    );
+    assert!(s.add_batch(vec![job.clone(), Job::default()]).is_err());
     assert!(s.jobs.is_empty());
-    s.change(|s| s.add(job)).unwrap();
+    s.prefs.resume = true;
+    s.add_batch(vec![job]).unwrap();
     let saved = fs::read_to_string(&s.path).unwrap();
     assert!(!saved.contains("Cookie: private"));
     assert!(!saved.contains("\"headers\":"));
     let mut restored = Queue::load(s.path.clone(), dir.clone()).unwrap();
+    assert_eq!(restored.jobs[0].status, "paused");
     assert!(restored.action(1, "resume").is_err());
     fs::remove_dir_all(dir).unwrap()
+}
+#[test]
+fn preferences_migration_and_validation() {
+    let q = setup();
+    let s = q.lock().unwrap();
+    let mut legacy = serde_json::to_value(&*s).unwrap();
+    legacy.as_object_mut().unwrap().remove("prefs");
+    fs::write(&s.path, legacy.to_string()).unwrap();
+    let mut prefs = Queue::load(s.path.clone(), s.dir.clone()).unwrap().prefs;
+    assert_eq!((prefs.connections, prefs.per_host, prefs.limit), (8, 0, 0));
+    assert_eq!(prefs.mode, "auto");
+    assert!(!prefs.resume && !prefs.paused && !prefs.dedupe);
+    for n in [0, 17] {
+        prefs.connections = n;
+        assert!(prefs.validate().is_err());
+    }
+    prefs.connections = 16;
+    prefs.per_host = 129;
+    assert!(prefs.validate().is_err());
+    prefs.per_host = 128;
+    prefs.validate().unwrap();
+    prefs.mode = "unknown".into();
+    assert!(prefs.validate().is_err());
+    fs::remove_dir_all(&s.dir).unwrap()
+}
+#[test]
+fn preferences_queue_and_host_limits() {
+    let q = setup();
+    let mut s = q.lock().unwrap();
+    s.prefs.resume = true;
+    s.prefs.paused = true;
+    s.prefs.dedupe = true;
+    s.prefs.per_host = 1;
+    let first = Job {
+        source: "https://EXAMPLE.org/a".into(),
+        dir: s.dir.clone(),
+        ..Default::default()
+    };
+    assert_eq!(s.add_batch(vec![first.clone(), first.clone()]).unwrap(), 1);
+    assert!(s.add_batch(vec![first.clone()]).is_err());
+    assert_eq!(s.jobs.len(), 1);
+    assert!(s.next_job().is_none());
+    s.prefs.paused = false;
+    s.action(1, "resume").unwrap();
+    s.next_job().unwrap().status = "running".into();
+    let second = Job {
+        source: "http://example.org/b".into(),
+        ..first.clone()
+    };
+    let third = Job {
+        dir: first.dir.join("other"),
+        ..first.clone()
+    };
+    let fourth = Job {
+        source: "https://another.org/a".into(),
+        ..first
+    };
+    assert_eq!(s.add_batch(vec![second, third, fourth]).unwrap(), 0);
+    assert_eq!(s.next_job().unwrap().id, 4);
+    s.parallel = 1;
+    assert!(s.next_job().is_none());
+    let mut restored = Queue::load(s.path.clone(), s.dir.clone()).unwrap();
+    assert!(restored.jobs.iter().all(|j| j.status == "queued"));
+    assert_eq!(restored.prefs.per_host, 1);
+    assert_eq!(restored.next_job().unwrap().id, 1);
+    fs::remove_dir_all(&s.dir).unwrap()
 }
 #[test]
 #[ignore = "Needs FFmpeg on PATH"]
@@ -159,8 +324,18 @@ fn multi_http() {
     });
     let mut job = enqueue(&q, source);
     job.mode = "multi".into();
+    q.lock().unwrap().jobs[0] = job.clone();
     transfer::run(&q, &job).unwrap();
     assert_eq!(fs::read(job.dir.join("tiny.bin")).unwrap(), b"abcdef");
+    assert_eq!(
+        q.lock()
+            .unwrap()
+            .traffic
+            .values()
+            .map(|d| d.external)
+            .sum::<u64>(),
+        6
+    );
     fs::remove_dir_all(job.dir).unwrap()
 }
 #[test]

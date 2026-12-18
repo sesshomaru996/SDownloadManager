@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 mod cli;
+mod desktop;
+mod native;
+mod organize;
 mod queue;
 mod remote;
 mod server;
@@ -17,13 +20,12 @@ fn snapshot(q: State<Shared>) -> Answer<Queue> {
     Ok(q.lock().unwrap().clone())
 }
 #[tauri::command]
-fn add(q: State<Shared>, jobs: Vec<Job>) -> Answer<()> {
-    q.lock().unwrap().change(|s| {
-        for j in jobs {
-            s.add(j)?
-        }
-        Ok(())
-    })
+fn add(q: State<Shared>, jobs: Vec<Job>) -> Answer<usize> {
+    q.lock().unwrap().add_batch(jobs)
+}
+#[tauri::command]
+fn reorder(q: State<Shared>, ids: Vec<u64>) -> Answer<()> {
+    q.lock().unwrap().change(|s| s.reorder(&ids))
 }
 #[tauri::command]
 fn control(q: State<Shared>, ids: Vec<u64>, op: String) -> Answer<()> {
@@ -65,6 +67,7 @@ fn headers(q: State<Shared>, id: u64) -> Answer<String> {
 #[tauri::command]
 fn edit(q: State<Shared>, job: Job) -> Answer<()> {
     q.lock().unwrap().change(|s| {
+        job.validate_queue(&s.prefs)?;
         let j = s
             .jobs
             .iter_mut()
@@ -86,6 +89,8 @@ fn edit(q: State<Shared>, job: Job) -> Answer<()> {
             return Err("Custom headers: HTTP only".into());
         }
         j.private_headers = !job.headers.is_empty();
+        j.queue = job.queue;
+        j.priority = job.priority;
         j.proxy_mode = job.proxy_mode;
         j.category = job.category;
         j.limit = job.limit;
@@ -99,17 +104,25 @@ fn edit(q: State<Shared>, job: Job) -> Answer<()> {
     })
 }
 #[tauri::command]
-fn configure(q: State<Shared>, dir: PathBuf, parallel: usize) -> Answer<()> {
+fn configure(q: State<Shared>, dir: PathBuf, parallel: usize, prefs: Preferences) -> Answer<()> {
     if !dir.is_absolute() || parallel > 128 {
         return Err("Invalid settings".into());
     }
     q.lock().unwrap().change(|s| {
+        s.validate_prefs(&prefs)?;
+        if s.prefs.global_limit != prefs.global_limit {
+            s.http_ready = None;
+        }
         s.dir = dir;
+        s.prefs = prefs;
         s.parallel = if parallel == 0 { usize::MAX } else { parallel };
         Ok(())
     })
 }
 fn main() {
+    if native::run_host() {
+        return;
+    }
     tauri::Builder::default()
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
@@ -131,21 +144,27 @@ fn main() {
                 .map_err(std::io::Error::other)?;
             let q = Arc::new(Mutex::new(s));
             app.manage(q.clone());
+            desktop::setup(app)?;
             schedule(q);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            reorder,
+            desktop::desktop_settings,
+            native::native_bridge,
             add,
             control,
             edit,
             headers,
             configure,
             tools::pick,
+            tools::open_extension,
             tools::tool,
             tools::inspect,
             server::server,
             remote::remote_action,
+            remote::create_remote,
             cli::startup
         ])
         .run(tauri::generate_context!())
