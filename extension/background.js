@@ -3,7 +3,7 @@ if (typeof importScripts === 'function') importScripts('capture.js')
 api.runtime.onInstalled.addListener(() => {
   api.contextMenus.create({
     id: 'fluxdown',
-    title: api.i18n.getUILanguage().startsWith('vi') ? 'Gửi tới FluxDown' : 'Send to FluxDown',
+    title: api.i18n.getUILanguage().startsWith('vi') ? 'Gửi tới S Download Manager' : 'Send to S Download Manager',
     contexts: ['link', 'video', 'audio', 'image'],
     targetUrlPatterns: ['http://*/*', 'https://*/*'],
   })
@@ -11,9 +11,13 @@ api.runtime.onInstalled.addListener(() => {
 
 async function forward(info, item) {
   const rules = await savedRules()
-  if (item && (!rules || !matchesDownload(item, rules))) return
+  if (item && (!rules || !matchesDownload(item, { ...rules, types: [] }))) return
   let text = '!'
   try {
+    if (item) {
+      const types = rules.endpoint === 'native' && await request('native')
+      if (!matchesDownload(item, types ? { ...rules, types: types.split(',') } : rules)) return
+    }
     const url = item ? item.finalUrl || item.url : info.linkUrl || info.srcUrl
     if (!url) throw Error('Missing URL')
     await request(rules?.endpoint ?? 'native', url, !!info?.stream)

@@ -34,7 +34,7 @@ pub struct Settings {
 }
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "FluxDown";
+const NAME: &str = "FluxDown"; // Keep existing startup registrations.
 static APP: OnceLock<AppHandle> = OnceLock::new();
 // tray-icon owns thread-affine Windows handles. Keep it on the event loop.
 thread_local! {
@@ -73,9 +73,9 @@ fn change_startup(enabled: bool, command: &str) -> io::Result<()> {
 
 fn labels(en: bool) -> (&'static str, &'static str) {
     if en {
-        ("Open FluxDown", "Quit FluxDown")
+        ("Open S Download Manager", "Quit S Download Manager")
     } else {
-        ("Mở FluxDown", "Thoát FluxDown")
+        ("Mở S Download Manager", "Thoát S Download Manager")
     }
 }
 
@@ -90,7 +90,9 @@ pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Se
         return Ok(*current);
     };
     if next.startup && !current.startup && entry.is_some() {
-        return Err("Another FluxDown executable is registered for Windows startup".into());
+        return Err(
+            "Another S Download Manager executable is registered for Windows startup".into(),
+        );
     }
     let path = app
         .path()
@@ -143,14 +145,14 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let quit = MenuItem::with_id("tray-quit", b, true, None);
     let image = app
         .default_window_icon()
-        .ok_or_else(|| io::Error::other("Missing FluxDown icon"))?;
+        .ok_or_else(|| io::Error::other("Missing S Download Manager icon"))?;
     let icon = Icon::from_rgba(image.rgba().to_vec(), image.width(), image.height())?;
     // Windows binds a tray GUID to the unsigned executable path. Portable builds can move.
     let hash = Sha256::digest(std::env::current_exe()?.as_os_str().as_encoded_bytes());
     let guid = u128::from_be_bytes(hash[..16].try_into().unwrap());
     let tray = TrayIconBuilder::new()
         .with_guid(guid)
-        .with_tooltip(NAME)
+        .with_tooltip("S Download Manager")
         .with_icon(icon)
         .with_menu_on_left_click(false)
         .with_menu(Box::new(Menu::with_items(&[&open, &quit])?))
@@ -212,6 +214,53 @@ fn wide<const N: usize>(text: &str) -> [u16; N] {
     buf
 }
 
+pub fn show_countdown() {
+    if let Some(app) = APP.get() {
+        show(app)
+    }
+}
+
+pub fn shutdown() -> Answer<()> {
+    use std::os::windows::process::CommandExt;
+    let system = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+    let status = std::process::Command::new(Path::new(&system).join(r"System32\shutdown.exe"))
+        .creation_flags(0x08000000)
+        .args(["/s", "/t", "0"])
+        .status()
+        .map_err(err)?;
+    if !status.success() {
+        return Err(format!("Shutdown: {status}"));
+    }
+    Ok(())
+}
+
+pub fn open_download(path: &Path) -> Answer<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    if !path.is_file() || path.is_symlink() {
+        return Err("Not a regular file".into());
+    }
+    // Preserve Windows security prompts even for an explicitly allowed extension.
+    let mut zone = path.as_os_str().to_owned();
+    zone.push(":Zone.Identifier");
+    fs::write(zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").map_err(err)?;
+    let file: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    } as isize;
+    if code <= 32 {
+        return Err(format!("Open file: {code}"));
+    }
+    Ok(())
+}
+
 pub fn completed(name: &str) {
     let Some(app) = APP.get() else { return };
     let settings = *app.state::<Mutex<Settings>>().lock().unwrap();
@@ -229,9 +278,9 @@ pub fn completed(name: &str) {
                     uFlags: NIF_GUID | NIF_INFO,
                     dwInfoFlags: NIIF_INFO,
                     szInfoTitle: wide(if settings.english {
-                        "FluxDown · Transfer complete"
+                        "S Download Manager · Transfer complete"
                     } else {
-                        "FluxDown · Đã hoàn tất"
+                        "S Download Manager · Đã hoàn tất"
                     }),
                     szInfo: body,
                     ..Default::default()

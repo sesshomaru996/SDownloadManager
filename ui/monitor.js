@@ -168,6 +168,7 @@ function details(j) {
     <div id="liveProgress"></div>
     <div class="switcher">
       <button type="button" aria-pressed="true" aria-controls="activity">${icon('chart-no-axes-column')}${t('Hoạt động', 'Activity')}</button>
+      ${http ? `<button type="button" aria-pressed="false" aria-controls="blocks">${icon('network')}${t('Khối tải', 'Blocks')}</button>` : ''}
       <button type="button" aria-pressed="false" aria-controls="properties">${icon('info')}${t('Thông tin tệp', 'File information')}</button>
     </div>
     <section id="activity">
@@ -189,6 +190,7 @@ function details(j) {
             )
       }</small>
     </section>
+    <section id="blocks" hidden></section>
     <section id="properties" hidden>
       <dl>${panelValues([
         [t('Nguồn', 'Source'), j.source],
@@ -237,6 +239,28 @@ function monitor() {
   $('#liveProgress').innerHTML = `<div class="inline"><b class="status ${j.status}">${stageName(j)}</b>
     <span class="spacer"></span>${bytes(j.bytes)} ${j.total ? '/ ' + bytes(j.total) : ''} <strong>${pct === null ? '—' : pct.toFixed(1) + '%'}</strong></div>
     <progress max="100" aria-label="${labels.details}" ${pct === null && j.status === 'running' ? '' : `value="${pct || 0}"`}></progress>`
+  if (http) {
+    const notes = {
+      retry: t('Thử lại bằng một kết nối.', 'Retrying with one connection.'),
+      prefix: t('Chỉ giữ phần liên tục từ đầu tệp để tiếp tục an toàn.', 'Only the contiguous prefix is kept for safe resume.'),
+      limited: t('Không mở thêm được luồng hợp lệ. Tiếp tục với các luồng đã nhận.', 'Extra range unavailable. Continuing with accepted streams.'),
+      size: t('Tệp nhỏ hoặc chưa rõ kích thước.', 'Small file or unknown size.'),
+      single: t('Đã chọn một kết nối.', 'Single connection selected.'),
+      unsupported: t('Không đủ điều kiện chia an toàn: Range, ETag, mã hóa hoặc header riêng.', 'Cannot safely split: Range, ETag, encoding or custom headers.'),
+    }
+    const rows = (j.blocks || []).map((b, i) => {
+      const state = ['done', 'error'].includes(b.stage) ? statuses[b.stage] : stageName({ ...j, stage: b.stage })
+      const span = b.end ? (b.end - 1).toLocaleString() : '…'
+      return `<div class="blockRow"><strong>#${i+1}</strong>
+        <div><span>${b.start.toLocaleString()} – ${span} B</span>
+        <progress aria-label="Block ${i+1}" max="${b.end - b.start || 1}" ${b.end ? `value="${b.written}"` : ''}></progress></div>
+        <span>${bytes(b.received)}</span><span>${bytes(b.written)}</span><span>${esc(state)}</span></div>`
+    })
+    $('#blocks').innerHTML = `<h3>${t('Kết nối đang truyền', 'Active transfers')}: ${j.connections} / ${j.ceiling || (j.adaptive ? data.prefs.connections : 1)}</h3>
+      <p>${notes[j.split_note] || ''}</p>
+      <div class="blockRow"><b>#</b><b>${t('Vùng byte', 'Byte range')}</b><b>${t('Đã đọc', 'Read')}</b><b>${t('Đã ghi', 'Written')}</b><b>${t('Trạng thái', 'State')}</b></div>
+      ${rows.join('') || stageName(j)}`
+  }
   $('#readRate').textContent = rate(j.speed)
   $('#writeRate').textContent = rate(http ? j.write_speed : j.io_write_speed)
   $('#chart').innerHTML = graph(j)
@@ -259,7 +283,7 @@ function monitor() {
       http ? t('Đã ghi tệp', 'Written to file') : t('Đã ghi I/O', 'I/O written'),
       bytes(http ? j.written : j.io_written),
     ],
-    [t('Kết nối', 'Connections'), j.connections || '—'],
+    [t('Kết nối', 'Connections'), http ? j.connections : j.connections || '—'],
     [t('Lần thử lại', 'Retries'), j.retries + ' / ' + data.prefs.retries],
   ])
   $('#liveMeta').innerHTML = panelValues([

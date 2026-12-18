@@ -181,7 +181,7 @@ impl Session {
             match (req.method, path) {
                 (Some("GET"), "") => {
                     let mut body = String::from(
-                        r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FluxDown</title><style>body{font:16px/1.6 system-ui;color:#134e4a;background:#f0fdfa;max-width:40rem;margin:8vh auto;padding:1rem}input,button,a{display:block;font:inherit;padding:.65rem 1rem;border:1px solid #9acdc6;border-radius:.6rem;margin:.6rem 0;background:white;color:inherit;overflow-wrap:anywhere}input{width:100%;box-sizing:border-box}button{background:#0f766e;color:white;cursor:pointer}</style><h1>FluxDown</h1><form method="post"><label>Send a download for approval<input type="url" name="url" required placeholder="https://…" maxlength="4096"></label><button>Send request</button></form>"#,
+                        r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>S Download Manager</title><style>body{font:16px/1.6 system-ui;color:#134e4a;background:#f0fdfa;max-width:40rem;margin:8vh auto;padding:1rem}input,button,a{display:block;font:inherit;padding:.65rem 1rem;border:1px solid #9acdc6;border-radius:.6rem;margin:.6rem 0;background:white;color:inherit;overflow-wrap:anywhere}input{width:100%;box-sizing:border-box}button{background:#0f766e;color:white;cursor:pointer}</style><h1>S Download Manager</h1><form method="post"><label>Send a download for approval<input type="url" name="url" required placeholder="https://…" maxlength="4096"></label><button>Send request</button></form>"#,
                     );
                     for (i, (name, _)) in self.files.iter().enumerate() {
                         body.push_str(&format!(
@@ -230,7 +230,7 @@ impl Session {
                     return page(
                         c,
                         "202 Accepted",
-                        "Waiting for approval in FluxDown. <a href=\"./\">Back</a>",
+                        "Waiting for approval in S Download Manager. <a href=\"./\">Back</a>",
                     );
                 }
                 (Some("GET" | "HEAD"), _) => {

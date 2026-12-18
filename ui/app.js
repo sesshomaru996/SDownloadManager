@@ -342,6 +342,12 @@ async function refresh() {
       data = state
       update()
     } else if (state.jobs.some((j) => j.retry_at > Date.now())) render()
+    const power = $('#power')
+    if (state.shutdown_at) {
+      $('#powerText').textContent = t('Tất cả đã xong. Windows sẽ tắt sau ', 'All jobs complete. Windows will shut down in ') + Math.max(0, Math.ceil((state.shutdown_at - Date.now()) / 1000)) + ' s'
+      $('#cancelPower').textContent = t('Hủy tắt máy', 'Cancel shutdown')
+      if (!power.open) power.showModal()
+    } else if (power.open) power.close()
     sample()
     monitor()
   } catch (e) {
@@ -400,7 +406,8 @@ function form(title, body, label, submit) {
 function addDialog(j) {
   const modes = {
     auto: t('Tự nhận diện', 'Automatic'),
-    http: 'HTTP / FTP',
+    http: 'HTTP / FTP · ' + t('1 luồng', 'single'),
+    adaptive: 'HTTP × ' + data.prefs.connections + ' · ' + t('Thích ứng', 'Adaptive'),
     multi: 'HTTP × ' + data.prefs.connections + ' · aria2',
     torrent: 'BitTorrent',
     metadata: 'Magnet → .torrent',
@@ -681,4 +688,14 @@ refresh()
     if (headers || job.proxy) $('#modal details').open = true
   })
   .catch(toast)
+$('#power').oncancel = $('#cancelPower').onclick = async e => {
+  e.preventDefault()
+  try {
+    await invoke('cancel_shutdown')
+    if ($('#shutdown')) $('#shutdown').checked = false
+    await refresh()
+  } catch (error) {
+    $('#powerText').textContent = String(error)
+  }
+}
 setInterval(refresh, 700)

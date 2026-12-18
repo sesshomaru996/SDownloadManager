@@ -135,7 +135,7 @@ async function fluxDownPanel() {
   const status = make('p', panel)
   status.setAttribute('role', 'status')
   const bar = make('div', root)
-  const toggle = make('button', bar, '↓ FluxDown')
+  const toggle = make('button', bar, '↓ S Download Manager')
   toggle.className = 'primary'
   toggle.setAttribute('aria-expanded', 'false')
   toggle.setAttribute('aria-controls', panel.id)
@@ -225,7 +225,7 @@ async function fluxDownPanel() {
     try {
       const reply = await api.runtime.sendMessage({ op: 'media', url: track.url.href, stream: track.playlist })
       if (!reply?.ok) throw Error()
-      status.textContent = t('Đã gửi. Hãy duyệt trong FluxDown.', 'Sent. Review in FluxDown.')
+      status.textContent = t('Đã gửi. Hãy duyệt trong S Download Manager.', 'Sent. Review in S Download Manager.')
     } catch {
       status.textContent = t('Chưa gửi được. Kiểm tra kết nối trong tiện ích.', 'Not sent. Check the extension connection.')
     }

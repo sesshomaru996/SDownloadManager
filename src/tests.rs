@@ -346,3 +346,87 @@ fn protocol_import() {
     assert_eq!(j.mode, "http");
     fs::remove_dir_all(j.dir).unwrap()
 }
+
+#[test]
+fn adaptive_ranges_respect_server_limits() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    for (cap, disconnect) in [(1, false), (2, false), (3, false), (2, true)] {
+        let q = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let job = enqueue(
+            &q,
+            format!("http://{}/blocks.bin", listener.local_addr().unwrap()),
+        );
+        let server = thread::spawn(move || {
+            thread::scope(|scope| {
+                for index in 0..=cap {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    scope.spawn(move || {
+                        let mut req=String::new();
+                        while !req.contains("\r\n\r\n") {
+                            let mut buf=[0;4096];
+                            let n=conn.read(&mut buf).unwrap();
+                            assert!(n>0);
+                            req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
+                        if index==cap {
+                            write!(conn,"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n").unwrap();
+                            return
+                        }
+                        let (from,to)=if index==0 {
+                            write!(conn,"HTTP/1.1 200 OK\r\n").unwrap();
+                            (0,SIZE-1)
+                        } else {
+                            let req=req.to_lowercase();
+                            assert!(req.contains("if-range: \"rev\""));
+                            let range=req.lines().find_map(|line|line.strip_prefix("range: bytes=")).unwrap();
+                            let (a,b)=range.split_once('-').unwrap();
+                            write!(conn,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}/{SIZE}\r\n").unwrap();
+                            (a.parse().unwrap(),b.parse().unwrap())
+                        };
+                        write!(conn,"ETag: \"rev\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",to-from+1).unwrap();
+                        thread::sleep(std::time::Duration::from_millis(700));
+                        if disconnect && index==1 {return}
+                        for pos in (from..=to).step_by(65536) {
+                            if conn.write_all(&vec![(pos/65536) as u8;65536]).is_err(){break}
+                        }
+                    });
+                }
+            });
+        });
+        let result = transfer::run(&q, &job);
+        server.join().unwrap();
+        if disconnect {
+            assert!(matches!(result, Err(transfer::Failure::Retry(_))));
+            let interrupted = q.lock().unwrap().jobs[0].clone();
+            assert_eq!(interrupted.bytes, SIZE as u64 / 2);
+            assert_eq!(interrupted.validator, "\"rev\"");
+            assert!(!job.dir.join("blocks.bin").exists());
+            let part = job
+                .dir
+                .join(format!(".fluxdown-{}-{}.part", job.id, job.token));
+            assert_eq!(part.metadata().unwrap().len(), interrupted.bytes);
+            fs::remove_dir_all(job.dir).unwrap();
+            continue;
+        }
+        result.unwrap();
+        let finished = q.lock().unwrap().jobs[0].clone();
+        assert_eq!(finished.blocks.len(), cap);
+        assert_eq!(finished.split_note, "limited");
+        assert_eq!(finished.connections, 0);
+        assert!(
+            finished.blocks.iter().all(|b| b.stage == "done"
+                && b.written == b.end - b.start
+                && b.received == b.written)
+        );
+        let bytes = fs::read(job.dir.join("blocks.bin")).unwrap();
+        assert_eq!(bytes.len(), SIZE);
+        assert!(
+            bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| *b == (i / 65536) as u8)
+        );
+        fs::remove_dir_all(job.dir).unwrap();
+    }
+}

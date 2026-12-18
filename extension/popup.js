@@ -41,8 +41,8 @@ method.onchange = () => {
   $('#endpoint').required = manual
   $('#hint').textContent = manual
     ? t('Dán liên kết chia sẻ cục bộ. Chỉ lưu trong phiên này.', 'Paste the local sharing link. This session only.')
-    : t('Bật Chrome trong FluxDown → Cài đặt → Kết nối. Duyệt yêu cầu trong Chia sẻ tệp.',
-        'Enable Chrome in FluxDown → Settings → Integration. Review requests in File sharing.')
+    : t('Bật Chrome trong S Download Manager → Cài đặt → Kết nối. Duyệt yêu cầu trong Chia sẻ tệp.',
+        'Enable Chrome in S Download Manager → Settings → Integration. Review requests in File sharing.')
 }
 async function setPanel(enabled) {
   const current = await api.scripting.getRegisteredContentScripts({ ids })
@@ -192,7 +192,7 @@ function update() {
   const hidden = selected.size - n
   statusText.textContent = hidden
     ? t('Đã chọn ngoài bộ lọc: ', 'Selected outside filter: ') + hidden
-    : t('Dán danh sách vào FluxDown.', 'Paste the list into FluxDown.')
+    : t('Dán danh sách vào S Download Manager.', 'Paste the list into S Download Manager.')
 }
 
 function render() {
@@ -262,7 +262,7 @@ all.onchange = () => {
 copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(Array.from(selected).join('\n'))
-    statusText.textContent = t('Đã sao chép. Dán vào FluxDown.', 'Copied. Paste into FluxDown.')
+    statusText.textContent = t('Đã sao chép. Dán vào S Download Manager.', 'Copied. Paste into S Download Manager.')
   } catch {
     statusText.textContent = t('Không thể ghi vào bộ nhớ tạm.', 'Clipboard access denied.')
   }
@@ -316,7 +316,7 @@ async function init() {
   } else if (badge === 'II')
     statusText.textContent = t('Đã gửi và tạm dừng bản tải gốc.', 'Sent and paused browser download.')
   else if (badge === 'OK')
-    statusText.textContent = t('Đang chờ duyệt trong FluxDown.', 'Awaiting approval in FluxDown.')
+    statusText.textContent = t('Đang chờ duyệt trong S Download Manager.', 'Awaiting approval in S Download Manager.')
   if (badge) await api.action.setBadgeText({ text: '' })
 }
 init()

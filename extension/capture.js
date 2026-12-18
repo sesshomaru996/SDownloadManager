@@ -43,12 +43,12 @@ async function request(endpoint, url, stream = false) {
   if (endpoint === 'native') {
     const message = target ? { url: target.href, stream } : { ping: true }
     const reply = await api.runtime.sendNativeMessage('app.fluxdown.desktop', message)
-    if (!reply?.ok) throw Error('FluxDown inbox')
-    return
+    if (!reply?.ok) throw Error('S Download Manager inbox')
+    return reply.types
   }
   if (stream && !/\.(m3u8|mpd)$/i.test(target?.pathname)) throw Error('Use native mode')
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-f0-9]{48}\/$/.test(endpoint) || !URL.canParse(endpoint))
-    throw Error('FluxDown URL')
+    throw Error('S Download Manager URL')
   const options = { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5000) }
   if (url !== undefined) {
     options.method = 'POST'

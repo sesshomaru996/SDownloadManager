@@ -50,11 +50,12 @@ async function settings() {
           <h3>${t('Mặc định tải xuống', 'Download defaults')}</h3>
           <label>${t('Chế độ', 'Mode')}<select id="defaultMode">
             <option value="auto">${t('Tự nhận diện', 'Automatic')}</option>
-            <option value="http">HTTP / FTP</option>
+            <option value="http">HTTP / FTP · ${t('1 luồng', 'single')}</option>
+            <option value="adaptive">${t('HTTP đa luồng thích ứng', 'Adaptive HTTP')}</option>
             <option value="multi">${t('HTTP phân đoạn', 'Segmented HTTP')} · aria2</option>
           </select></label>
           <div class="grid">
-            ${number('connections', t('Kết nối / tệp · aria2', 'Connections / file · aria2'), p.connections, 16, 1)}
+            ${number('connections', t('Tối đa kết nối / tệp', 'Max connections / file'), p.connections, 16, 1)}
             ${number('rate', t('KB/s mỗi tác vụ · 0 = ∞', 'KB/s per job · 0 = ∞'), p.limit, 4294967295)}
           </div>
           ${toggle('paused', t('Tạm dừng ngay khi thêm tải xuống', 'Start new downloads paused'))}
@@ -80,11 +81,17 @@ async function settings() {
         </section>
         <section id="windows" hidden>
           <h3>${t('Khởi động và khay hệ thống', 'Startup and system tray')}</h3>
-          ${toggle('startup', t('Mở FluxDown khi đăng nhập Windows', 'Launch FluxDown at sign-in'))}
+          ${toggle('startup', t('Mở S Download Manager khi đăng nhập Windows', 'Launch S Download Manager at sign-in'))}
           ${toggle('minimize', t('Ẩn vào khay khi thu nhỏ', 'Minimize to tray'))}
           ${toggle('close', t('Tiếp tục chạy trong khay khi đóng cửa sổ', 'Keep running in tray when closing the window'))}
-          ${toggle('notify', t('Thông báo khi tải xong', 'Notify when transfers finish'))}
-          <p>${t('Thoát hoàn toàn bằng menu biểu tượng FluxDown trong khay hệ thống. Lịch tải chỉ hoạt động khi ứng dụng đang chạy.', 'Exit from the FluxDown tray menu. Schedules only work while the app is running.')}</p>
+          <h3>${t('Sau khi hoàn tất', 'On completion')}</h3>
+          ${toggle('notify', t('Hiện thông báo bật lên của Windows', 'Show Windows notification popup'))}
+          ${toggle('auto_open', t('Tự mở tệp theo đuôi bên dưới', 'Automatically open the following file types'))}
+          ${field('open_types', t('Đuôi tệp được mở', 'Open extensions'), p.open_types)}
+          <p>${t('Chỉ thêm loại tệp tin cậy. EXE có thể chạy chương trình. Không áp dụng cho thư mục, torrent và tải lên.', 'Use trusted types only. EXE can run programs. Excludes folders, torrents and uploads.')}</p>
+          ${toggle('shutdown', t('Tắt máy khi tất cả tác vụ thành công (chỉ phiên này)', 'Shut down after all jobs succeed (this session only)'))}
+          <p>${t('Có 60 giây để hủy. Tác vụ lỗi hoặc tạm dừng sẽ ngăn tắt máy.', 'You have 60 seconds to cancel. Failed or paused jobs prevent shutdown.')}</p>
+          <p>${t('Thoát hoàn toàn bằng menu biểu tượng S Download Manager trong khay hệ thống. Lịch tải chỉ hoạt động khi ứng dụng đang chạy.', 'Exit from the S Download Manager tray menu. Schedules only work while the app is running.')}</p>
         </section>
         <section id="rules" hidden>
           <h3>${pages.rules[1]}</h3>
@@ -94,6 +101,8 @@ async function settings() {
         </section>
         <section id="integration" hidden>
           <h3>Google Chrome</h3>
+          ${field('capture_types', t('Đuôi tự bắt tải · ví dụ zip, rar, mp4', 'Capture extensions · e.g. zip, rar, mp4'), p.capture_types)}
+          <p>${t('Bật bắt tải trong tiện ích Chrome ở chế độ Native. Để trống để dùng danh sách của tiện ích.', 'Enable automatic capture in Chrome Native mode. Leave blank to use the extension list.')}</p>
           <p>${t('Mở chrome://extensions, bật Chế độ dành cho nhà phát triển, chọn Tải tiện ích đã giải nén và chọn thư mục extension.', 'Open chrome://extensions, enable Developer mode, select Load unpacked and choose the extension folder.')}</p>
           <button type="button" id="openExtension">${icon('folder-open')}${t('Mở thư mục tiện ích', 'Open extension folder')}</button>
           <p>${t('Đăng ký Native Messaging cho tài khoản Windows này để Chrome gửi liên kết trực tiếp. Không cần bật chia sẻ HTTP. Đăng ký có hiệu lực ngay.', 'Register Native Messaging for this Windows user to send links directly without HTTP sharing. Changes take effect immediately.')}</p>
@@ -112,7 +121,12 @@ async function settings() {
         Array.from(row.querySelectorAll('input'), (input) => input.value.trim()).join(' | '),
       ).join('\n')
       readRules(rules)
+      const extensions = id => val(id).toLowerCase().split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean).join(',')
       const prefs = {
+        capture_types: extensions('capture_types'),
+        open_types: extensions('open_types'),
+        auto_open: $('#auto_open').checked,
+        shutdown: $('#shutdown').checked,
         mode: val('defaultMode'),
         limit: +val('rate'),
         connections: +val('connections'),

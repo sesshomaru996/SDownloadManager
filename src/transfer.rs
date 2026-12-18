@@ -30,7 +30,7 @@ fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
 }
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -119,27 +119,37 @@ impl Meter {
     }
 }
 // Serialize only the rate reservations, never disk/network I/O or the wait.
-fn pace(q: &Shared, j: &Job, size: usize, ready: &mut Instant) -> Answer<()> {
+fn pace(q: &Shared, j: &Job, size: usize, index: usize) -> Answer<()> {
     let now = Instant::now();
     let cost = |rate: u32| Duration::from_secs_f64(size as f64 / (rate as f64 * 1024.));
-    if j.limit > 0 {
-        *ready = (*ready).max(now) + cost(j.limit);
-    }
     let until = {
         let mut state = q.lock().unwrap();
+        let mut ready = now;
+        if j.limit > 0 {
+            let item = state
+                .jobs
+                .iter_mut()
+                .find(|x| x.id == j.id)
+                .ok_or("Removed")?;
+            ready = item.rate_ready.unwrap_or(now).max(now) + cost(j.limit);
+            item.rate_ready = Some(ready);
+        }
         let budget = state.http_budget();
         if budget > 0 {
             let deadline = state.http_ready.unwrap_or(now).max(now) + cost(budget);
             state.http_ready = Some(deadline);
-            deadline.max(*ready)
+            deadline.max(ready)
         } else {
-            *ready
+            ready
         }
     };
     let mut remaining = until.saturating_duration_since(Instant::now());
     let throttled = remaining > Duration::from_millis(15);
     if throttled {
-        update(q, j.id, |item| item.stage = "throttled".into())?;
+        update(q, j.id, |item| {
+            item.blocks[index].stage = "throttled".into();
+            item.stage = "throttled".into()
+        })?;
     }
     while !remaining.is_zero() {
         thread::sleep(remaining.min(Duration::from_millis(100)));
@@ -147,7 +157,10 @@ fn pace(q: &Shared, j: &Job, size: usize, ready: &mut Instant) -> Answer<()> {
         remaining = until.saturating_duration_since(Instant::now());
     }
     if throttled {
-        update(q, j.id, |item| item.stage = "downloading".into())?;
+        update(q, j.id, |item| {
+            item.blocks[index].stage = "downloading".into();
+            item.stage = "downloading".into()
+        })?;
     }
     Ok(())
 }
@@ -243,24 +256,68 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
             let range = header("content-range")
                 .strip_prefix(&format!("bytes {offset}-"))
                 .ok_or("Invalid Content-Range")?;
-            let (_, size) = range.split_once('/').ok_or("Missing size")?;
-            (offset, Some(size.parse().map_err(err)?))
+            let (last, size) = range.split_once('/').ok_or("Missing size")?;
+            let size = size.parse::<u64>().map_err(err)?;
+            if offset >= size
+                || last.parse::<u64>().map_err(err)? != size - 1
+                || len.is_some_and(|n| n != size - offset)
+                || (j.total != 0 && size != j.total)
+            {
+                return Err("Invalid resume range".into());
+            }
+            (offset, Some(size))
         }
         code => return Err(format!("HTTP {code}").into()),
     };
-    let mut file = if start > 0 {
-        File::options().append(true).open(part)
+
+    let file = if start > 0 {
+        File::options().write(true).open(part)
     } else {
         File::create(part)
     }
     .map_err(err)?;
+    let ceiling = if j.adaptive && j.retries == 0 {
+        q.lock().unwrap().prefs.connections
+    } else {
+        1
+    };
+    let end = total.unwrap_or(0);
+    if end < start {
+        return Err("Invalid range size".into());
+    }
+    let note = if j.adaptive && j.retries > 0 {
+        "retry"
+    } else if ceiling == 1 {
+        "single"
+    } else if end - start < 2 * 1024 * 1024 {
+        "size"
+    } else if !validator.starts_with('"')
+        || !headers.is_empty()
+        || header("accept-ranges") == "none"
+        || !matches!(header("content-encoding"), "" | "identity")
+    {
+        "unsupported"
+    } else {
+        ""
+    };
+    let split = note.is_empty();
+    let saved = if url == j.source {
+        validator.clone()
+    } else {
+        String::new()
+    };
     update(q, j.id, |item| {
-        item.validator = if url == j.source {
-            validator
-        } else {
-            String::new()
-        };
-        item.total = total.unwrap_or(0);
+        // A sparse partial file is not a resumable prefix until workers have joined.
+        item.validator = if split { String::new() } else { saved.clone() };
+        item.blocks = vec![Block {
+            start,
+            end,
+            stage: "downloading".into(),
+            ..Default::default()
+        }];
+        item.ceiling = ceiling;
+        item.split_note = note.into();
+        item.total = end;
         item.bytes = start;
         item.offset = start;
         item.connections = 1;
@@ -269,44 +326,183 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
         item.stage = "downloading".into();
     })?;
     q.lock().unwrap().save()?;
-    let mut reader = res.into_body().into_reader();
-    let mut n = start;
-    let mut buf = [0u8; 65536];
-    let mut ready = Instant::now();
-    loop {
-        let chunk = {
-            let state = q.lock().unwrap();
-            let rate = [state.http_budget(), j.limit]
-                .into_iter()
-                .filter(|r| *r > 0)
-                .min();
-            rate.map_or(buf.len(), |r| (r as usize * 128).min(buf.len()))
-        };
-        let size = reader
-            .read(&mut buf[..chunk])
-            .map_err(|e| Failure::Retry(err(e)))?;
-        if size == 0 {
-            break;
+    let reader = res.into_body().into_reader();
+    let result = if !split {
+        read_block(q, j, part, 0, start, reader)
+    } else {
+        thread::scope(|scope| -> Transfer {
+            let mut workers = vec![scope.spawn(move || read_block(q, j, part, 0, start, reader))];
+            for index in 1..usize::from(ceiling) {
+                thread::sleep(Duration::from_millis(120));
+                let mut candidate = None;
+                update(q, j.id, |item| {
+                    if item.blocks.iter().any(|b| b.stage == "error") {
+                        return;
+                    }
+                    candidate = item
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| (b.end - b.start - b.received, i, b.end))
+                        .filter(|(left, _, _)| *left >= 2 * 1024 * 1024)
+                        .max();
+                    if let Some((left, _, end)) = candidate {
+                        item.blocks.push(Block {
+                            start: end - left / 2,
+                            end,
+                            stage: "connecting".into(),
+                            ..Default::default()
+                        });
+                    }
+                })?;
+                let Some((left, parent, end)) = candidate else {
+                    break;
+                };
+                let from = end - left / 2;
+                let range = format!("{from}-{}", end - 1);
+                let response = agent
+                    .get(url)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", format!("bytes={range}"))
+                    .header("If-Range", &validator)
+                    .config()
+                    .timeout_recv_response(Some(Duration::from_secs(4)))
+                    .build()
+                    .call();
+                let valid = response.ok().filter(|r| {
+                    r.status() == 206
+                        && r.headers()
+                            .get("etag")
+                            .is_some_and(|v| v == validator.as_str())
+                        && r.headers().get("content-range").is_some_and(|v| {
+                            v == format!("bytes {range}/{}", total.unwrap()).as_str()
+                        })
+                        && r.headers()
+                            .get("content-encoding")
+                            .is_none_or(|v| v == "identity")
+                });
+                let mut accepted = false;
+                update(q, j.id, |item| {
+                    let b = &mut item.blocks[parent];
+                    if valid.is_some() && b.stage != "error" && b.start + b.received < from {
+                        b.end = from;
+                        item.blocks[index].stage = "downloading".into();
+                        item.connections += 1;
+                        accepted = true;
+                    } else {
+                        item.blocks.pop();
+                        if valid.is_none() {
+                            item.split_note = "limited".into()
+                        }
+                    }
+                })?;
+                if !accepted {
+                    break;
+                }
+                let reader = valid.unwrap().into_body().into_reader();
+                workers.push(scope.spawn(move || read_block(q, j, part, index, from, reader)));
+            }
+            for worker in workers {
+                worker.join().map_err(|_| "HTTP worker failed")??;
+            }
+            Ok(())
+        })
+    };
+    if split && result.is_err() {
+        let mut s = q.lock().unwrap();
+        if let Some(item) = s.jobs.iter_mut().find(|x| x.id == j.id) {
+            let prefix = start + item.blocks[0].written;
+            item.connections = 0;
+            item.blocks.truncate(1);
+            item.blocks[0].end = end;
+            item.blocks[0].stage = "interrupted".into();
+            item.split_note = "prefix".into();
+            file.set_len(prefix).map_err(err)?;
+            item.bytes = prefix;
+            item.validator = saved;
         }
-        update(q, j.id, |item| {
-            item.received += size as u64;
-            "writing".clone_into(&mut item.stage);
-        })?;
-        file.write_all(&buf[..size]).map_err(err)?;
-        n += size as u64;
-        update(q, j.id, |item| {
-            item.written += size as u64;
-            item.bytes = n;
-            "downloading".clone_into(&mut item.stage);
-        })?;
-        pace(q, j, size, &mut ready)?;
     }
+    result?;
     update(q, j.id, |item| item.stage = "syncing".into())?;
     file.sync_all().map_err(err)?;
-    if total.is_some_and(|t| t != n) {
-        return Err(Failure::Retry(format!("Incomplete: {n} bytes")));
-    }
     Ok(())
+}
+fn read_block(
+    q: &Shared,
+    j: &Job,
+    part: &Path,
+    index: usize,
+    start: u64,
+    mut reader: impl Read,
+) -> Transfer {
+    let result = (|| -> Transfer {
+        let mut file = File::options().write(true).open(part).map_err(err)?;
+        file.seek(std::io::SeekFrom::Start(start)).map_err(err)?;
+        let mut buf = [0u8; 65536];
+        loop {
+            let chunk = {
+                let state = q.lock().unwrap();
+                let rate = [state.http_budget(), j.limit]
+                    .into_iter()
+                    .filter(|r| *r > 0)
+                    .min();
+                rate.map_or(buf.len(), |r| (r as usize * 128).min(buf.len()))
+            };
+
+            let mut left = 0;
+            update(q, j.id, |item| {
+                let b = &item.blocks[index];
+                left = if item.total == 0 {
+                    u64::MAX
+                } else {
+                    b.end - b.start - b.received
+                };
+            })?;
+            if left == 0 {
+                break;
+            }
+            let size = reader
+                .read(&mut buf[..chunk.min(left as usize)])
+                .map_err(|e| Failure::Retry(err(e)))?;
+            if size == 0 {
+                if left != u64::MAX {
+                    return Err(Failure::Retry("Incomplete HTTP block".into()));
+                }
+                break;
+            }
+            let mut used = size as u64;
+            update(q, j.id, |item| {
+                let b = &mut item.blocks[index];
+                if item.total != 0 {
+                    used = used.min(b.end - b.start - b.received)
+                }
+                b.received += used;
+                item.received += size as u64;
+                "writing".clone_into(&mut b.stage);
+                "writing".clone_into(&mut item.stage);
+            })?;
+            file.write_all(&buf[..used as usize]).map_err(err)?;
+            update(q, j.id, |item| {
+                let b = &mut item.blocks[index];
+                b.written += used;
+                item.written += used;
+                item.bytes += used;
+                "downloading".clone_into(&mut b.stage);
+                "downloading".clone_into(&mut item.stage);
+            })?;
+            pace(q, j, size, index)?;
+        }
+        Ok(())
+    })();
+    update(q, j.id, |item| {
+        let b = &mut item.blocks[index];
+        if b.end == 0 && result.is_ok() {
+            b.end = b.start + b.written
+        }
+        b.stage = if result.is_ok() { "done" } else { "error" }.into();
+        item.connections -= 1;
+    })?;
+    result
 }
 fn folder_size(path: &Path) -> u64 {
     let Ok(m) = path.symlink_metadata() else {

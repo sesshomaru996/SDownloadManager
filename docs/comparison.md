@@ -1,8 +1,8 @@
-# FluxDown nên học gì từ các trình tải khác?
+# S Download Manager nên học gì từ các trình tải khác?
 
 Đối chiếu tài liệu công khai của từng sản phẩm, không phải thử nghiệm tốc độ hay đánh giá mã nguồn. Cột cuối là **đề xuất thiết kế**, không phải danh sách tính năng đã phát hành.
 
-| Nguồn | Điểm đáng học | Áp dụng cho FluxDown |
+| Nguồn | Điểm đáng học | Áp dụng cho S Download Manager |
 |---|---|---|
 | [IDM · Options](https://www.internetdownloadmanager.com/support/using_idm/options.html) | Chọn đuôi tệp cần bắt, loại trừ địa chỉ, đặt số kết nối riêng cho từng máy chủ. | Tách bộ lọc bắt link ở Chrome khỏi quy tắc tải trong app. Cho phép giảm số kết nối với máy chủ hay giới hạn yêu cầu. |
 | [AB Download Manager](https://github.com/amir1376/ab-download-manager/blob/master/README.md) và [tiện ích chính thức](https://github.com/amir1376/ab-download-manager-browser-integration/blob/master/README.md) | Menu chuột phải, bắt tải tự động, chọn liên kết trong vùng bôi đen; hàng đợi và lịch tải. | Một link dùng chuột phải; nhiều link cho xem trước, bỏ trùng và chọn theo nhóm. Bắt tự động là tùy chọn riêng. |

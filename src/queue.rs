@@ -16,7 +16,22 @@ pub fn err(e: impl std::fmt::Display) -> String {
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct Block {
+    pub start: u64,
+    pub end: u64,
+    pub received: u64,
+    pub written: u64,
+    pub stage: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Job {
+    pub adaptive: bool,
+    pub blocks: Vec<Block>,
+    pub split_note: String,
+    pub ceiling: u8,
+    #[serde(skip)]
+    pub rate_ready: Option<Instant>,
     pub token: String,
     pub proxy_mode: String,
     pub private_headers: bool,
@@ -192,6 +207,10 @@ pub struct Preferences {
     pub global_limit: u32,
     pub queues: Vec<Lane>,
     pub organize: bool,
+    pub capture_types: String,
+    pub open_types: String,
+    pub auto_open: bool,
+    pub shutdown: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -208,17 +227,51 @@ impl Default for Preferences {
             global_limit: 0,
             queues: vec![],
             organize: false,
+            capture_types: String::new(),
+            open_types: "pdf,mp3,mp4".into(),
+            auto_open: false,
+            shutdown: false,
         }
     }
 }
 impl Preferences {
+    fn should_open(&self, j: &Job) -> bool {
+        self.auto_open
+            && !matches!(
+                j.mode.as_str(),
+                "upload" | "torrent" | "metadata" | "remote"
+            )
+            && self.open_types.split(',').any(|ext| {
+                !ext.is_empty()
+                    && j.name
+                        .to_ascii_lowercase()
+                        .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+            })
+    }
+
     pub fn validate(&self) -> Answer<()> {
+        for list in [&self.capture_types, &self.open_types] {
+            if list.len() > 2048
+                || (!list.is_empty()
+                    && list.split(',').any(|x| {
+                        x.is_empty()
+                            || !x
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    }))
+            {
+                return Err("Invalid file extensions".into());
+            }
+        }
+        if self.auto_open && self.open_types.is_empty() {
+            return Err("Select file extensions for auto-open".into());
+        }
         if !(1..=16).contains(&self.connections)
             || self.per_host > 128
             || self.retries > 10
             || !(1..=3600).contains(&self.retry_delay)
             || self.queues.len() > 64
-            || !matches!(self.mode.as_str(), "auto" | "http" | "multi")
+            || !matches!(self.mode.as_str(), "auto" | "http" | "adaptive" | "multi")
         {
             return Err("Invalid download settings".into());
         }
@@ -261,8 +314,14 @@ pub struct Queue {
     pub warning: String,
     #[serde(skip)]
     pub http_ready: Option<Instant>,
+    #[serde(skip_deserializing)]
+    pub shutdown_at: u64,
 }
 impl Queue {
+    fn finished_queue(&self) -> bool {
+        self.prefs.shutdown && !self.jobs.is_empty() && self.jobs.iter().all(|j| j.status == "done")
+    }
+
     pub fn record_traffic(&mut self, http: bool, delta: u64) {
         if delta == 0 {
             return;
@@ -296,9 +355,11 @@ impl Queue {
                 path: path.clone(),
                 warning: String::new(),
                 http_ready: None,
+                shutdown_at: 0,
             }
         };
         q.path = path;
+        q.prefs.shutdown = false;
         q.prefs.validate()?;
         for j in &mut q.jobs {
             if !j.headers.is_empty() {
@@ -427,6 +488,7 @@ impl Queue {
             if let Some(s) = u.path_segments().and_then(|mut p| p.next_back()) {
                 name = s.into()
             }
+            j.adaptive = matches!(j.mode.as_str(), "auto" | "adaptive" | "");
             j.mode = match u.scheme() {
                 "magnet" => {
                     name = u
@@ -441,7 +503,7 @@ impl Queue {
                     }
                 }
                 "ftp" | "ftps" => "ftp",
-                "http" | "https" if j.mode == "http" => "http",
+                "http" | "https" if matches!(j.mode.as_str(), "http" | "adaptive") => "http",
                 "http" | "https" if j.mode == "multi" => "multi",
                 "http" | "https"
                     if j.mode == "stream" || path.ends_with(".m3u8") || path.ends_with(".mpd") =>
@@ -714,6 +776,17 @@ pub fn schedule(q: Shared) {
             thread::sleep(Duration::from_millis(180));
             let job = {
                 let mut state = q.lock().unwrap();
+                if state.shutdown_at != 0 {
+                    if !state.finished_queue() {
+                        state.shutdown_at = 0
+                    } else if now_ms() >= state.shutdown_at {
+                        state.shutdown_at = 0;
+                        state.prefs.shutdown = false;
+                        if let Err(e) = crate::desktop::shutdown() {
+                            state.warning = e
+                        }
+                    }
+                }
                 let now = Instant::now();
                 for job in &mut state.jobs {
                     job.sample_http(now);
@@ -724,6 +797,9 @@ pub fn schedule(q: Shared) {
                 j.status = "running".into();
                 j.started_at = now_ms();
                 j.retry_at = 0;
+                j.blocks.clear();
+                j.rate_ready = None;
+                j.split_note.clear();
                 j.stage = "connecting".into();
                 j.received = 0;
                 j.written = 0;
@@ -750,9 +826,21 @@ pub fn schedule(q: Shared) {
                 if let Err(e) = s.save() {
                     s.warning = e
                 }
-                drop(s);
                 if completed {
+                    let open = s.prefs.should_open(&job);
+                    let shutdown = s.finished_queue();
+                    if shutdown {
+                        s.shutdown_at = now_ms() + 60_000;
+                    }
+                    drop(s);
                     crate::desktop::completed(&job.name);
+                    if shutdown {
+                        crate::desktop::show_countdown();
+                    }
+                    if open && let Err(e) = crate::desktop::open_download(&job.dir.join(&job.name))
+                    {
+                        state.lock().unwrap().warning = e;
+                    }
                 }
             });
         }
@@ -761,6 +849,60 @@ pub fn schedule(q: Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completion_actions_are_opt_in() {
+        let job = Job {
+            name: "movie.MP4".into(),
+            mode: "http".into(),
+            status: "done".into(),
+            ..Default::default()
+        };
+        let mut prefs = Preferences::default();
+        assert!(!prefs.should_open(&job));
+        prefs.auto_open = true;
+        assert!(prefs.should_open(&job));
+        assert!(!prefs.should_open(&Job {
+            name: "movie.MP4.exe".into(),
+            ..job.clone()
+        }));
+        assert!(!prefs.should_open(&Job {
+            mode: "upload".into(),
+            ..job
+        }));
+        prefs.open_types.clear();
+        assert!(prefs.validate().is_err());
+    }
+    #[test]
+    fn shutdown_requires_success_and_does_not_rearm_on_restart() {
+        let path = std::env::temp_dir().join(format!("sdm-{}.json", getrandom::u64().unwrap()));
+        let mut queue = Queue::load(path.clone(), std::env::temp_dir()).unwrap();
+        queue.prefs.shutdown = true;
+        assert!(!queue.finished_queue());
+        queue.jobs.push(Job {
+            status: "done".into(),
+            ..Default::default()
+        });
+        assert!(queue.finished_queue());
+        queue.jobs.push(Job::default());
+        for status in [
+            "paused",
+            "error",
+            "running",
+            "queued",
+            "stopping",
+            "finishing",
+        ] {
+            queue.jobs[1].status = status.into();
+            assert!(!queue.finished_queue());
+        }
+        queue.jobs.pop();
+        queue.shutdown_at = 1;
+        queue.save().unwrap();
+        let loaded = Queue::load(path.clone(), std::env::temp_dir()).unwrap();
+        assert!(!loaded.finished_queue());
+        assert_eq!(loaded.shutdown_at, 0);
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn weekly_windows() {
         let mut lane = Lane {

@@ -1,10 +1,10 @@
-productName="FluxDown"
+productName="S Download Manager"
 version="0.1.0"
 identifier="app.fluxdown.desktop"
 [build]
 frontendDist="ui"
 [[app.windows]]
-title="FluxDown"
+title="S Download Manager"
 width=1190
 height=770
 minWidth=800

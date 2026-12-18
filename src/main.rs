@@ -119,6 +119,12 @@ fn configure(q: State<Shared>, dir: PathBuf, parallel: usize, prefs: Preferences
         Ok(())
     })
 }
+#[tauri::command]
+fn cancel_shutdown(q: State<Shared>) {
+    let mut s = q.lock().unwrap();
+    s.shutdown_at = 0;
+    s.prefs.shutdown = false;
+}
 fn main() {
     if native::run_host() {
         return;
@@ -134,8 +140,8 @@ fn main() {
                 .open(root.join("queue.lock"))?;
             if lock.try_lock().is_err() {
                 rfd::MessageDialog::new()
-                    .set_title("FluxDown")
-                    .set_description("FluxDown is already running.")
+                    .set_title("S Download Manager")
+                    .set_description("S Download Manager is already running.")
                     .show();
                 std::process::exit(0)
             }
@@ -150,6 +156,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            cancel_shutdown,
             reorder,
             desktop::desktop_settings,
             native::native_bridge,
@@ -168,7 +175,7 @@ fn main() {
             cli::startup
         ])
         .run(tauri::generate_context!())
-        .expect("FluxDown")
+        .expect("S Download Manager")
 }
 
 #[cfg(test)]

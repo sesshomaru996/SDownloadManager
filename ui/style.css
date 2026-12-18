@@ -120,7 +120,7 @@ aside {
   gap: 11px;
   align-items: center;
   padding: 0 11px 24px;
-  font-size: 22px;
+  font-size: 17px;
   font-weight: 750;
   letter-spacing: -0.7px;
 }
@@ -505,7 +505,7 @@ dt {
     margin: 16px 0;
   }
   .brand {
-    font-size: 19px;
+    font-size: 15px;
   }
   aside button {
     gap: 7px;

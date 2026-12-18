@@ -3,9 +3,10 @@ Set-Location $PSScriptRoot
 if (!(Test-Path target/release/rclone.exe) -or !(Test-Path target/release/aria2c.exe)) { .\engines.ps1 }
 cargo build --locked --release
 if ($LASTEXITCODE) {throw 'Build failed'}
-$dir="target/FluxDown"
+$dir="target/S Download Manager"
 New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
-Copy-Item target/release/fluxdown.exe,target/release/aria2c.exe,target/release/rclone.exe,README.md $dir
+Copy-Item target/release/aria2c.exe,target/release/rclone.exe,README.md $dir
+Copy-Item target/release/fluxdown.exe "$dir/S Download Manager.exe"
 Copy-Item extension $dir -Recurse -Force
 Copy-Item docs $dir -Recurse -Force
 Copy-Item ui/Lucide-LICENSE.txt "$dir/licenses/"
@@ -16,5 +17,5 @@ $ffmpeg=Get-Item (Get-Command ffmpeg.exe).Source
 Copy-Item $ffmpeg.FullName $dir
 $license=Join-Path $ffmpeg.Directory.Parent.FullName 'LICENSE'
 if(Test-Path $license){Copy-Item $license "$dir/licenses/ffmpeg.txt"}
-Compress-Archive -Path $dir -DestinationPath target/FluxDown-win64.zip -Force -CompressionLevel Fastest
-Get-FileHash target/FluxDown-win64.zip
+Compress-Archive -Path $dir -DestinationPath target/SDownloadManager-win64.zip -Force -CompressionLevel Fastest
+Get-FileHash target/SDownloadManager-win64.zip

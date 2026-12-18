@@ -37,7 +37,7 @@ const ctx = {
       sendNativeMessage: async (host, message) => {
         assert.equal(host, 'app.fluxdown.desktop')
         sent.push(message)
-        return { ok: true }
+        return { ok: true, types: 'mp4,rar' }
       },
     },
     permissions: { onAdded: event },
@@ -95,6 +95,12 @@ async function test() {
   assert.equal(sent[4].url, 'https://example.test/file.ZIP?sig=1')
   assert.equal(await ctx.forward({ linkUrl: 'file:///private' }), false)
   assert.equal(sent.length, 5)
+  await ctx.onDownload(item)
+  assert.equal(sent.length, 6)
+  assert.equal(sent[5].ping, true)
+  await ctx.onDownload({ ...item, filename: 'movie.MP4' })
+  assert.equal(sent.length, 8)
+  assert.equal(sent[7].url, 'https://example.test/file.ZIP?sig=1')
 }
 test().catch((e) => {
   console.error(e)

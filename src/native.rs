@@ -47,7 +47,7 @@ fn registration() -> Answer<Option<PathBuf>> {
 
 fn manifest() -> Answer<Vec<u8>> {
     serde_json::to_vec(&serde_json::json!({
-        "name": HOST, "description": "FluxDown", "type": "stdio",
+        "name": HOST, "description": "S Download Manager", "type": "stdio",
         "path": env::current_exe().map_err(err)?, "allowed_origins": [ORIGIN],
     }))
     .map_err(err)
@@ -83,7 +83,7 @@ fn inbox(
     Ok(pending)
 }
 
-fn receive(mut input: impl Read, root: &Path) -> Answer<()> {
+fn receive(mut input: impl Read, root: &Path) -> Answer<String> {
     let mut header = [0; 4];
     input.read_exact(&mut header).map_err(err)?;
     let len = u32::from_le_bytes(header);
@@ -93,7 +93,16 @@ fn receive(mut input: impl Read, root: &Path) -> Answer<()> {
     let mut bytes = vec![0; len as usize];
     input.read_exact(&mut bytes).map_err(err)?;
     if bytes == br#"{"ping":true}"# {
-        return Ok(());
+        let path = root.join("queue.json");
+        if !path.exists() {
+            return Ok(String::new());
+        }
+        let queue: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+        return Ok(queue["prefs"]["capture_types"]
+            .as_str()
+            .unwrap_or_default()
+            .into());
     }
     let request: Request = serde_json::from_slice(&bytes).map_err(err)?;
     request.validate()?;
@@ -106,7 +115,7 @@ fn receive(mut input: impl Read, root: &Path) -> Answer<()> {
         }
         Ok(())
     })?;
-    Ok(())
+    Ok(String::new())
 }
 
 pub fn run_host() -> bool {
@@ -116,7 +125,7 @@ pub fn run_host() -> bool {
     if !arg.to_string_lossy().starts_with("chrome-extension://") {
         return false;
     }
-    let result = (|| -> Answer<()> {
+    let result = (|| -> Answer<String> {
         let path = registration()?.ok_or("Not installed")?;
         if arg != ORIGIN || fs::read(&path).map_err(err)? != manifest()? {
             return Err("Invalid origin or host".into());
@@ -126,11 +135,8 @@ pub fn run_host() -> bool {
             path.parent().ok_or("Missing host directory")?,
         )
     })();
-    let body = if result.is_ok() {
-        r#"{"ok":true}"#
-    } else {
-        r#"{"ok":false}"#
-    };
+    let body =
+        serde_json::json!({"ok":result.is_ok(),"types":result.unwrap_or_default()}).to_string();
     let mut output = io::stdout().lock();
     let _ = output
         .write_all(&(body.len() as u32).to_le_bytes())
@@ -244,9 +250,14 @@ mod tests {
         assert!(send(r#"{"url":"file:///private"}"#).is_err());
         assert!(send(r#"{"url":"https://x:y@example.org/"}"#).is_err());
         assert!(send(r#"{"url":"https://example.org/","headers":"private"}"#).is_err());
-        send(r#"{"ping":true}"#).unwrap();
+        fs::write(
+            dir.join("queue.json"),
+            r#"{"prefs":{"capture_types":"zip,mp4"}}"#,
+        )
+        .unwrap();
+        assert_eq!(send(r#"{"ping":true}"#).unwrap(), "zip,mp4");
         for _ in 0..2 {
-            send(r#"{"url":"https://example.org/video","stream":true}"#).unwrap()
+            send(r#"{"url":"https://example.org/video","stream":true}"#).unwrap();
         }
         let entries = inbox(&dir, |_| Ok(())).unwrap();
         assert_eq!(entries.len(), 1);
