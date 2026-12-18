@@ -17,7 +17,7 @@ const icon = (name) => '<svg aria-hidden="true"><use href="icons.svg#' + name + 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args)
 document.documentElement.lang = en ? 'en' : 'vi'
 document.documentElement.classList.toggle('dark', localStorage.theme === 'dark')
-let data = { jobs: [], dir: '', parallel: 3 },
+let data = { jobs: [], dir: '', parallel: 3, prefs: { connections: 8, mode: 'auto', limit: 0 } },
   filter = 'all',
   speeds = [],
   last = '',
@@ -80,7 +80,7 @@ function toast(msg) {
 function dialog(title, html) {
   document.body.append($('#toast'))
   modal.innerHTML =
-    '<div class="title"><h2>' +
+    '<div class="title"><h2 id="modal-title">' +
     esc(title) +
     '</h2><div class="spacer"></div>' +
     button('close', 'x', undefined, 'icon') +
@@ -114,7 +114,7 @@ function count(status) {
   return data.jobs.filter((j) => status === 'all' || j.status === status).length
 }
 function nav() {
-  const sharing = !!document.querySelector('[data-act=server].sharing')
+  const sharing = document.querySelector('[data-act=server].sharing')
   $('#nav').innerHTML =
     '<div class="caption">' +
     t('Thư viện', 'Library') +
@@ -140,11 +140,12 @@ function nav() {
     button('remote', 'cloud') +
     button('server', 'server') +
     button('tools', 'wrench')
-  if (sharing) document.querySelector('[data-act=server]').classList.add('sharing')
+  if (sharing) $('[data-act=server]').replaceWith(sharing)
 }
 $('#bottom').innerHTML = button('settings', 'settings-2')
 $('#header').innerHTML =
   '<h1></h1><div class="spacer"></div>' +
+  button('statistics', 'chart-no-axes-column', t('Thống kê', 'Statistics'), 'icon') +
   button('theme', 'moon', undefined, 'icon') +
   button('add', 'plus', undefined, 'primary')
 $('#bar').innerHTML =
@@ -156,11 +157,15 @@ $('#bar').innerHTML =
   t('Tìm tên tệp, liên kết…', 'Search files and links…') +
   '"></div><select id="category" aria-label="' +
   t('Nhóm', 'Category') +
+  '"></select><select id="queueFilter" aria-label="' +
+  t('Hàng đợi', 'Queue') +
   '"></select><div class="spacer"></div>' +
   button('resumeAll', 'play', t('Tiếp tục tất cả', 'Resume all')) +
   button('pauseAll', 'pause', t('Dừng tất cả', 'Pause all'))
 $('#search').oninput = render
 $('#category').onchange = render
+$('#queueFilter').onchange = render
+initOrder()
 function row(j) {
   const pct = j.total ? Math.min(100, (j.bytes / j.total) * 100) : 0
   const running = ['queued', 'running', 'finishing'].includes(j.status)
@@ -169,17 +174,21 @@ function row(j) {
       ? button('finish', 'check', undefined, 'icon', j.id)
       : '') + button(key, i, undefined, 'icon', j.id)
   const detail = [
+    j.queue,
+    j.priority ? priorityLabel(j.priority) : '',
     j.category,
     j.mode.toUpperCase(),
     bytes(j.bytes) + (j.total && j.status !== 'done' ? ' / ' + bytes(j.total) : ''),
     j.speed ? bytes(j.speed) + '/s' : '',
-    j.speed && j.total > j.bytes ? Math.ceil((j.total - j.bytes) / j.speed) + ' s' : '',
+    j.speed && j.total > j.bytes ? duration((j.total - j.bytes) / j.speed) : '',
     j.message,
   ]
     .filter(Boolean)
     .join(' · ')
   return (
-    '<div class="row"><div class="file">' +
+    '<div class="row" ' +
+    (waiting(j) ? 'draggable="true" data-drag="' + j.id + '"' : '') +
+    '><div class="file">' +
     icon(fileIcon(j.name)) +
     '</div><div class="name"><button data-act="details" data-id="' +
     j.id +
@@ -194,7 +203,7 @@ function row(j) {
     '</p></div><div class="progress"><span class="status ' +
     j.status +
     '">' +
-    statuses[j.status] +
+    stageName(j) +
     '</span> ' +
     (j.total && j.status !== 'done' ? pct.toFixed(1) + '%' : '') +
     (j.status !== 'done'
@@ -218,11 +227,19 @@ function row(j) {
   )
 }
 function render() {
+  if (dragged) return
+  $('[data-act=pauseAll]').disabled = !data.jobs.some(
+    (j) => inQueue(j) && ['queued', 'running'].includes(j.status),
+  )
+  $('[data-act=resumeAll]').disabled = !data.jobs.some(
+    (j) => inQueue(j) && ['paused', 'error'].includes(j.status),
+  )
   const term = $('#search').value.toLowerCase(),
     cat = $('#category').value
   const jobs = data.jobs.filter(
     (j) =>
       (filter === 'all' || j.status === filter) &&
+      inQueue(j) &&
       (!cat || cat === j.category) &&
       [j.name, j.source, j.category].join(' ').toLowerCase().includes(term),
   )
@@ -230,7 +247,7 @@ function render() {
   const list = $('#list'),
     focus = document.activeElement
   const html = jobs.length
-    ? jobs.map(row).join('')
+    ? ordered(jobs).map(row).join('')
     : '<div class="empty"><div class="art">' +
       icon(data.jobs.length ? 'search' : 'arrow-down-to-line') +
       '</div><h2>' +
@@ -259,19 +276,22 @@ function render() {
 function update() {
   if (data.warning) toast(data.warning)
   nav()
-  const category = $('#category'),
-    chosen = category.value
-  category.innerHTML =
+  const category = $('#category')
+  const options =
     '<option value="">' +
     t('Mọi nhóm', 'All categories') +
     '</option>' +
     [...new Set(data.jobs.map((j) => j.category).filter(Boolean))]
       .map((c) => '<option>' + esc(c) + '</option>')
       .join('')
-  category.value = chosen
-  if (category.selectedIndex < 0) category.selectedIndex = 0
-  $('[data-act=pauseAll]').disabled = !count('running') && !count('queued')
-  $('[data-act=resumeAll]').disabled = !count('paused') && !count('error')
+  if (category.dataset.options !== options) {
+    const chosen = category.value
+    category.innerHTML = options
+    category.dataset.options = options
+    category.value = chosen
+    if (category.selectedIndex < 0) category.selectedIndex = 0
+  }
+  queueFilter()
   const sum = (k) => data.jobs.reduce((a, j) => a + j[k], 0),
     speed = sum('speed')
   speeds.push(speed)
@@ -321,7 +341,9 @@ async function refresh() {
       last = raw
       data = state
       update()
-    }
+    } else if (state.jobs.some((j) => j.retry_at > Date.now())) render()
+    sample()
+    monitor()
   } catch (e) {
     toast(e)
   } finally {
@@ -379,7 +401,7 @@ function addDialog(j) {
   const modes = {
     auto: t('Tự nhận diện', 'Automatic'),
     http: 'HTTP / FTP',
-    multi: 'HTTP × 8 · aria2',
+    multi: 'HTTP × ' + data.prefs.connections + ' · aria2',
     torrent: 'BitTorrent',
     metadata: 'Magnet → .torrent',
     stream: 'HLS / DASH → MP4',
@@ -408,10 +430,20 @@ function addDialog(j) {
       field('name', t('Tên tệp (tùy chọn)', 'Filename (optional)'), j?.name, 'text', j ? 'readonly' : '') +
       field('cat', t('Nhóm', 'Category'), j?.category) +
       '</div>' +
+      queueFields(j) +
       '<details><summary>' +
       t('Tùy chọn nâng cao', 'Advanced options') +
       '</summary><div class="grid">' +
-      num('limit', t('Giới hạn KB/s · 0 = không giới hạn', 'Limit KB/s · 0 = unlimited')) +
+      field(
+        'limit',
+        t('Giới hạn KB/s · 0 = không giới hạn', 'Limit KB/s · 0 = unlimited'),
+        j?.limit ?? '',
+        'number',
+        'min="0" max="4294967295" placeholder="' +
+          t('Theo quy tắc hoặc ', 'Site rule or ') +
+          data.prefs.limit +
+          '"',
+      ) +
       field('proxy', 'Proxy · HTTP / SOCKS5', j?.proxy) +
       num('upload', 'BitTorrent ↑ KB/s') +
       num('seed', 'Seed · min') +
@@ -443,9 +475,11 @@ function addDialog(j) {
         source,
         name: val('name'),
         category: val('cat'),
+        queue: val('jobQueue'),
+        priority: +val('priority'),
         mode: j?.mode || val('mode'),
         dir: j?.dir || val('dir'),
-        limit: +val('limit'),
+        limit: val('limit') ? +val('limit') : data.prefs.limit,
         upload: +val('upload'),
         seed: +val('seed'),
         proxy: val('proxy'),
@@ -467,14 +501,19 @@ function addDialog(j) {
           const rule = rules.find((r) => r.host === host || r.host === '*')
           if (rule) {
             job.category ||= rule.category
-            job.limit ||= rule.limit
             job.proxy ||= rule.proxy
           }
+          if (!val('limit') && rule) job.limit = rule.limit
         }
-        await invoke('add', { jobs })
+        const skipped = await invoke('add', { jobs })
+        if (skipped) {
+          modal.close()
+          toast(t('Đã bỏ qua liên kết trùng: ', 'Skipped duplicates: ') + skipped)
+        }
         filter = 'all'
         $('#search').value = ''
         $('#category').value = ''
+        $('#queueFilter').selectedIndex = 0
       }
     },
   )
@@ -492,6 +531,7 @@ function addDialog(j) {
       t('Luân phiên theo tác vụ', 'Round robin by task') +
       '</option></select></label>',
   )
+  if (!j) $('#mode').value = data.prefs.mode
   $('#proxyMode').value = j?.proxy_mode || 'always'
   $('#urls').focus()
 }
@@ -506,68 +546,6 @@ function readRules(text) {
       return { host: host.toLowerCase(), category, limit: +limit, proxy }
     })
 }
-function settings() {
-  form(
-    labels.settings,
-    folder(data.dir) +
-      field(
-        'parallel',
-        t('Tải đồng thời · 0 = không giới hạn', 'Concurrent jobs · 0 = unlimited'),
-        data.parallel > 128 ? 0 : data.parallel,
-        'number',
-        'min="0" max="128" required',
-      ) +
-      '<label>' +
-      t('Ngôn ngữ', 'Language') +
-      '<select id="lang"><option value="vi">Tiếng Việt</option><option value="en">English</option></select></label>',
-    labels.save,
-    async () => {
-      readRules(val('rules'))
-      await invoke('configure', { dir: val('dir'), parallel: +val('parallel') })
-      localStorage.rules = val('rules')
-      localStorage.lang = val('lang')
-      if (en !== (val('lang') === 'en')) location.reload()
-    },
-  )
-  $('#lang').value = en ? 'en' : 'vi'
-  $('#modal .end').insertAdjacentHTML(
-    'beforebegin',
-    '<label>' +
-      t(
-        'Quy tắc theo trang · tên miền | nhóm | KB/s | proxy',
-        'Site rules · hostname | category | KB/s | proxy',
-      ) +
-      '<textarea rows="4" id="rules" placeholder="example.com | Media | 2048 | socks5://localhost:1080&#10;* | Other | 0 |">' +
-      esc(localStorage.rules) +
-      '</textarea></label><small>' +
-      t(
-        'Áp dụng dòng khớp đầu tiên cho tác vụ mới. Dùng * cho mọi trang. Không lưu mật khẩu ở đây.',
-        'First match on new jobs. Use * for all hosts. Do not store passwords here.',
-      ) +
-      '</small>',
-  )
-}
-function details(j) {
-  dialog(
-    labels.details,
-    '<dl>' +
-      Object.entries({
-        [t('Tệp', 'File')]: j.name,
-        URL: j.source,
-        [t('Đích', 'Destination')]: j.dir,
-        [t('Trạng thái', 'Status')]: statuses[j.status] + ' · ' + bytes(j.bytes) + ' · ' + j.message,
-        [t('Nhóm', 'Category')]: j.category,
-        Protocol: j.mode,
-        'KB/s': j.limit || '∞',
-      })
-        .map(([k, v]) => '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>')
-        .join('') +
-      '</dl><div class="end">' +
-      button('show', 'folder-open', undefined, '', j.id) +
-      (['paused', 'error'].includes(j.status) ? button('edit', 'pencil', undefined, 'primary', j.id) : '') +
-      '</div>',
-  )
-}
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-act]')
   if (!b) return
@@ -575,6 +553,21 @@ document.addEventListener('click', async (e) => {
     j = data.jobs.find((j) => j.id === +id)
   try {
     switch (act) {
+      case 'statistics':
+        statistics()
+        break
+      case 'completed':
+        modal.close()
+        $('#category').selectedIndex = $('#queueFilter').selectedIndex = 0
+        $('#search').value = ''
+        filter = 'done'
+        nav()
+        render()
+        break
+      case 'up':
+      case 'down':
+        await moveJob(+id, null, act === 'up' ? -1 : 1)
+        break
       case 'filter':
         filter = id
         nav()
@@ -597,7 +590,7 @@ document.addEventListener('click', async (e) => {
         localStorage.theme = document.documentElement.classList.toggle('dark') ? 'dark' : 'light'
         break
       case 'settings':
-        settings()
+        await settings()
         break
       case 'close':
         modal.close()
@@ -641,8 +634,10 @@ document.addEventListener('click', async (e) => {
         const ids = id
           ? [+id]
           : data.jobs
-              .filter((j) =>
-                (op === 'pause' ? ['running', 'queued'] : ['paused', 'error']).includes(j.status),
+              .filter(
+                (j) =>
+                  inQueue(j) &&
+                  (op === 'pause' ? ['running', 'queued'] : ['paused', 'error']).includes(j.status),
               )
               .map((j) => j.id)
         await invoke('control', { ids, op })
@@ -656,6 +651,10 @@ document.addEventListener('click', async (e) => {
 })
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !document.querySelector('dialog[open]')) {
+    if (e.key === ',') {
+      e.preventDefault()
+      settings().catch(toast)
+    }
     if (e.key === 'n') {
       e.preventDefault()
       addDialog()
@@ -677,6 +676,7 @@ refresh()
     $('#name').value = job.name
     $('#dir').value = job.dir || data.dir
     $('#headers').value = headers
+    if (headers) $('#mode').value = 'http'
     $('#proxy').value = job.proxy
     if (headers || job.proxy) $('#modal details').open = true
   })

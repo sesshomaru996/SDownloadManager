@@ -62,13 +62,15 @@ pub fn server(
                 .position(|url| url == &source)
                 .ok_or("Request expired")?;
             if op == "approve" {
-                q.lock().unwrap().change(|state| {
-                    state.add(Job {
-                        source,
-                        dir: state.dir.clone(),
-                        ..Job::default()
-                    })
-                })?;
+                let mut state = q.lock().unwrap();
+                let job = Job {
+                    source,
+                    dir: state.dir.clone(),
+                    mode: state.prefs.mode.clone(),
+                    limit: state.prefs.limit,
+                    ..Job::default()
+                };
+                state.add_batch(vec![job])?;
             }
             pending.remove(i);
         }

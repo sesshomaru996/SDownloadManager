@@ -19,6 +19,7 @@ body {
 }
 header,
 footer,
+.actions,
 label,
 .filters {
   display: flex;
@@ -32,7 +33,7 @@ strong {
 }
 button,
 select,
-input[type='search'] {
+input:not([type='checkbox']) {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -115,10 +116,11 @@ p {
   color: var(--muted);
 }
 footer {
-  min-height: 48px;
-  justify-content: space-between;
+  padding-top: 0;
+  overflow-wrap: anywhere;
 }
-#copy {
+#copy,
+#save {
   background: #087568;
   color: white;
   border-color: transparent;
@@ -126,23 +128,44 @@ footer {
   padding-inline: 16px;
   min-height: 42px;
 }
-#copy:hover {
+#copy:hover,
+#save:hover {
   background: #065e54;
 }
 button:disabled {
   opacity: 0.55;
   cursor: default;
 }
-summary {
-  padding: 8px 16px;
-  color: var(--accent);
-  cursor: pointer;
-}
-#endpoint {
+.actions button {
   flex: 1;
+  min-height: 42px;
+}
+form {
+  border-top: 1px solid var(--line);
+  padding: 0 16px;
+}
+form label,
+form .actions {
+  padding-inline: 0;
+}
+form label[for] {
+  padding-block: 6px 4px;
+  cursor: text;
+}
+form p {
+  margin: 4px 0;
+  text-align: left;
+  font-size: 13px;
+}
+fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
   min-width: 0;
+}
+form select,
+form input:not([type='checkbox']) {
+  width: 100%;
+  box-sizing: border-box;
   background: var(--soft);
-  color: inherit;
-  border: 1px solid var(--line);
-  padding: 8px;
 }

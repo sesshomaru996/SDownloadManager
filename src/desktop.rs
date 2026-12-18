@@ -1,0 +1,258 @@
+use crate::queue::{Answer, err};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::OnceCell,
+    fs, io,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
+use tauri::{AppHandle, Manager, WindowEvent};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuItem},
+};
+use windows_sys::{
+    Win32::UI::Shell::{
+        NIF_GUID, NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    },
+    core::GUID,
+};
+use winreg::{
+    RegKey,
+    enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    startup: bool,
+    minimize: bool,
+    close: bool,
+    notify: bool,
+    english: bool,
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "FluxDown";
+static APP: OnceLock<AppHandle> = OnceLock::new();
+// tray-icon owns thread-affine Windows handles. Keep it on the event loop.
+thread_local! {
+    static TRAY: OnceCell<(TrayIcon, MenuItem, MenuItem, u128)> = const { OnceCell::new() };
+}
+
+fn startup_command(exe: &Path) -> String {
+    format!("\"{}\"", exe.display())
+}
+
+fn startup_entry() -> io::Result<Option<String>> {
+    match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN)
+        .and_then(|k| k.get_value(NAME))
+    {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn change_startup(enabled: bool, command: &str) -> io::Result<()> {
+    let key = RegKey::predef(HKEY_CURRENT_USER);
+    if enabled {
+        if command.encode_utf16().count() > 260 {
+            return Err(io::Error::other(
+                "Windows startup path exceeds 260 characters",
+            ));
+        }
+        key.create_subkey(RUN)?.0.set_value(NAME, &command)
+    } else {
+        key.open_subkey_with_flags(RUN, KEY_SET_VALUE)?
+            .delete_value(NAME)
+    }
+}
+
+fn labels(en: bool) -> (&'static str, &'static str) {
+    if en {
+        ("Open FluxDown", "Quit FluxDown")
+    } else {
+        ("Mở FluxDown", "Thoát FluxDown")
+    }
+}
+
+#[tauri::command]
+pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Settings> {
+    let state = app.state::<Mutex<Settings>>();
+    let mut current = state.lock().map_err(err)?;
+    let command = startup_command(&std::env::current_exe().map_err(err)?);
+    let entry = startup_entry().map_err(err)?;
+    current.startup = entry.as_deref() == Some(command.as_str());
+    let Some(next) = settings else {
+        return Ok(*current);
+    };
+    if next.startup && !current.startup && entry.is_some() {
+        return Err("Another FluxDown executable is registered for Windows startup".into());
+    }
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(err)?
+        .join("desktop.json");
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_vec(&next).map_err(err)?).map_err(err)?;
+    if next.startup != current.startup {
+        change_startup(next.startup, &command).map_err(err)?;
+    }
+    if let Err(e) = fs::rename(tmp, path) {
+        if next.startup != current.startup {
+            change_startup(current.startup, &command).map_err(err)?;
+        }
+        return Err(err(e));
+    }
+    *current = next;
+    drop(current);
+    app.run_on_main_thread(move || {
+        TRAY.with(|tray| {
+            if let Some((_, open, quit, _)) = tray.get() {
+                let (a, b) = labels(next.english);
+                open.set_text(a);
+                quit.set_text(b);
+            }
+        })
+    })
+    .map_err(err)?;
+    Ok(next)
+}
+
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let path = app.path().app_local_data_dir()?.join("desktop.json");
+    let settings: Settings = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    app.manage(Mutex::new(settings));
+    let (a, b) = labels(settings.english);
+    let open = MenuItem::with_id("tray-open", a, true, None);
+    let quit = MenuItem::with_id("tray-quit", b, true, None);
+    let image = app
+        .default_window_icon()
+        .ok_or_else(|| io::Error::other("Missing FluxDown icon"))?;
+    let icon = Icon::from_rgba(image.rgba().to_vec(), image.width(), image.height())?;
+    // Windows binds a tray GUID to the unsigned executable path. Portable builds can move.
+    let hash = Sha256::digest(std::env::current_exe()?.as_os_str().as_encoded_bytes());
+    let guid = u128::from_be_bytes(hash[..16].try_into().unwrap());
+    let tray = TrayIconBuilder::new()
+        .with_guid(guid)
+        .with_tooltip(NAME)
+        .with_icon(icon)
+        .with_menu_on_left_click(false)
+        .with_menu(Box::new(Menu::with_items(&[&open, &quit])?))
+        .build()?;
+    TRAY.with(|slot| {
+        slot.get_or_init(|| (tray, open, quit, guid));
+    });
+    let handle = app.handle().clone();
+    let _ = APP.set(handle.clone());
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        ) {
+            show(&handle);
+        }
+    }));
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "tray-open" => show(app),
+        "tray-quit" => app.exit(0),
+        _ => (),
+    });
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| io::Error::other("Missing main window"))?;
+    let main = window.clone();
+    window.on_window_event(move |event| {
+        let settings = *main.state::<Mutex<Settings>>().lock().unwrap();
+        match event {
+            WindowEvent::CloseRequested { api, .. } if settings.close => {
+                if main.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+            WindowEvent::Resized(_)
+                if settings.minimize && main.is_minimized().unwrap_or(false) =>
+            {
+                let _ = main.hide();
+            }
+            _ => (),
+        }
+    });
+    Ok(())
+}
+
+fn wide<const N: usize>(text: &str) -> [u16; N] {
+    let mut buf = [0; N];
+    let mut used = 0;
+    for ch in text.chars() {
+        if used + ch.len_utf16() >= N {
+            break;
+        }
+        used += ch.encode_utf16(&mut buf[used..]).len();
+    }
+    buf
+}
+
+pub fn completed(name: &str) {
+    let Some(app) = APP.get() else { return };
+    let settings = *app.state::<Mutex<Settings>>().lock().unwrap();
+    if !settings.notify {
+        return;
+    }
+    let body = wide(name);
+    let _ = app.run_on_main_thread(move || {
+        TRAY.with(|slot| {
+            if let Some((tray, _, _, guid)) = slot.get() {
+                let info = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: tray.window_handle(),
+                    guidItem: GUID::from_u128(*guid),
+                    uFlags: NIF_GUID | NIF_INFO,
+                    dwInfoFlags: NIIF_INFO,
+                    szInfoTitle: wide(if settings.english {
+                        "FluxDown · Transfer complete"
+                    } else {
+                        "FluxDown · Đã hoàn tất"
+                    }),
+                    szInfo: body,
+                    ..Default::default()
+                };
+                // The tray and null-terminated message buffers outlive this synchronous call.
+                unsafe {
+                    Shell_NotifyIconW(NIM_MODIFY, &info);
+                }
+            }
+        })
+    });
+}
+
+#[test]
+fn desktop_defaults_and_windows_strings() {
+    let settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.startup && !settings.close && !settings.minimize && !settings.notify);
+    assert_eq!(
+        startup_command(Path::new(r"C:\Portable App\fluxdown.exe")),
+        r#""C:\Portable App\fluxdown.exe""#
+    );
+    assert_eq!(wide::<4>("ab😀"), [97, 98, 0, 0]);
+    assert_eq!(wide::<4>("abcde"), [97, 98, 99, 0]);
+}

@@ -9,6 +9,7 @@ width=1190
 height=770
 minWidth=800
 minHeight=570
+dragDropEnabled=false
 [app.security]
 csp="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
 [app]
