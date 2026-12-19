@@ -308,7 +308,7 @@ pub fn run_host() -> bool {
         }
         receive(
             io::stdin().lock(),
-            path.parent().ok_or("Missing host directory")?,
+            &crate::queue::data_root().map_err(err)?,
             wake,
         )
     })();

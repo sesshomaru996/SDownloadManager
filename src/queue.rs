@@ -26,6 +26,12 @@ pub struct Block {
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Job {
+    pub overwrite: bool,
+    pub schedule_stop: bool,
+    #[serde(skip_serializing)]
+    pub duplicate_path: Option<PathBuf>,
+    #[serde(skip_serializing)]
+    pub explicit_limit: bool,
     pub adaptive: bool,
     pub blocks: Vec<Block>,
     pub split_note: String,
@@ -110,7 +116,14 @@ impl Job {
                 self.message.clear();
                 self.finished_at = now;
             }
-            Err(_) if self.status == "stopping" => self.status = "paused".into(),
+            Err(_) if self.status == "stopping" => {
+                self.status = if self.schedule_stop {
+                    "queued"
+                } else {
+                    "paused"
+                }
+                .into();
+            }
             Err(Failure::Retry(e)) if self.status == "running" && self.retries < prefs.retries => {
                 let delay = (prefs.retry_delay << self.retries).min(3600);
                 self.retries += 1;
@@ -149,7 +162,10 @@ impl Job {
         self.write_speed = 0;
         self.io_write_speed = 0;
         self.connections = 0;
-        self.stage = if self.status == "queued" && self.retry_at > now_ms() {
+        self.schedule_stop &= self.status == "queued";
+        self.stage = if self.schedule_stop {
+            "scheduled".into()
+        } else if self.status == "queued" && self.retry_at > now_ms() {
             "retry".into()
         } else {
             self.status.clone()
@@ -159,6 +175,8 @@ impl Job {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Lane {
+    #[serde(default)]
+    pub stop_outside: bool,
     pub name: String,
     pub parallel: usize,
     pub days: u8,
@@ -176,21 +194,44 @@ fn minute(value: &str) -> Option<u16> {
 }
 impl Lane {
     fn allows(&self, day: u16, time: u16) -> bool {
-        if self.days == 0 {
-            return true;
-        }
-        let start = minute(&self.start).unwrap();
-        let end = minute(&self.end).unwrap();
-        let selected = |d: u16| self.days & (1 << d) != 0;
-        if start < end {
-            selected(day) && (start..end).contains(&time)
-        } else if start == end {
-            selected(day)
-        } else {
-            // After midnight this window belongs to yesterday.
-            (time >= start && selected(day)) || (time < end && selected((day + 6) % 7))
-        }
+        allows(self.days, &self.start, &self.end, day, time)
     }
+}
+fn allows(days: u8, from: &str, to: &str, day: u16, time: u16) -> bool {
+    if days == 0 {
+        return true;
+    }
+    let start = minute(from).unwrap();
+    let end = minute(to).unwrap();
+    let selected = |d: u16| days & (1 << d) != 0;
+    if start < end {
+        selected(day) && (start..end).contains(&time)
+    } else if start == end {
+        selected(day)
+    } else {
+        // After midnight this window belongs to yesterday.
+        (time >= start && selected(day)) || (time < end && selected((day + 6) % 7))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SpeedWindow {
+    pub days: u8,
+    pub from: String,
+    pub to: String,
+    pub limit: u32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SiteRule {
+    pub host: String,
+    pub category: String,
+    pub limit: u32,
+    pub proxy: String,
+}
+fn local_time() -> (u16, u16) {
+    let mut local = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
+    (local.wDayOfWeek, local.wHour * 60 + local.wMinute)
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -204,6 +245,8 @@ pub struct Preferences {
     pub per_host: usize,
     pub retries: u8,
     pub retry_delay: u32,
+    pub site_rules: Vec<SiteRule>,
+    pub speed_schedule: Vec<SpeedWindow>,
     pub global_limit: u32,
     pub queues: Vec<Lane>,
     pub organize: bool,
@@ -226,6 +269,8 @@ impl Default for Preferences {
             per_host: 0,
             retries: 2,
             retry_delay: 5,
+            site_rules: vec![],
+            speed_schedule: vec![],
             global_limit: 0,
             queues: vec![],
             organize: false,
@@ -239,6 +284,20 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn limit_at(&self, day: u16, time: u16) -> u32 {
+        self.speed_schedule
+            .iter()
+            .find(|w| {
+                allows(
+                    if w.days == 0 { 127 } else { w.days },
+                    &w.from,
+                    &w.to,
+                    day,
+                    time,
+                )
+            })
+            .map_or(self.global_limit, |w| w.limit)
+    }
     fn should_open(&self, j: &Job) -> bool {
         self.auto_open
             && !matches!(
@@ -254,6 +313,19 @@ impl Preferences {
     }
 
     pub fn validate(&self) -> Answer<()> {
+        for w in &self.speed_schedule {
+            if w.days > 127 || minute(&w.from).is_none() || minute(&w.to).is_none() {
+                return Err("Invalid speed schedule".into());
+            }
+        }
+        for r in &self.site_rules {
+            if r.host.is_empty()
+                || r.host.contains(['/', ':', '|', ' '])
+                || (!r.proxy.is_empty() && Url::parse(&r.proxy).is_err())
+            {
+                return Err("Invalid site rule".into());
+            }
+        }
         for list in [&self.capture_types, &self.open_types] {
             if list.len() > 2048
                 || (!list.is_empty()
@@ -321,6 +393,41 @@ pub struct Queue {
     #[serde(skip_deserializing)]
     pub shutdown_at: u64,
 }
+#[derive(Default, Serialize)]
+pub struct AddResult {
+    pub added: usize,
+    pub duplicates: Vec<Duplicate>,
+}
+#[derive(Serialize)]
+pub struct Duplicate {
+    source: String,
+    existing_id: Option<u64>,
+    status: String,
+    path: PathBuf,
+    exists_on_disk: bool,
+}
+fn normalized(source: &str) -> String {
+    let Ok(mut url) = Url::parse(source) else {
+        return source.into();
+    };
+    url.set_fragment(None);
+    url.into()
+}
+pub fn data_root() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    data_root_for(&exe)
+}
+fn data_root_for(exe: &Path) -> std::io::Result<PathBuf> {
+    let portable = exe.with_file_name("data");
+    if portable.is_dir() {
+        return Ok(portable);
+    }
+    Ok(PathBuf::from(
+        std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| std::io::Error::other("Missing LOCALAPPDATA"))?,
+    )
+    .join("app.fluxdown.desktop"))
+}
 impl Queue {
     fn finished_queue(&self) -> bool {
         self.prefs.shutdown && !self.jobs.is_empty() && self.jobs.iter().all(|j| j.status == "done")
@@ -370,6 +477,9 @@ impl Queue {
                 j.headers.clear();
                 j.private_headers = true;
             }
+            if j.schedule_stop && j.status == "stopping" {
+                j.status = "queued".into()
+            }
             match j.status.as_str() {
                 "running" | "queued"
                     if q.prefs.resume && !j.private_headers && j.mode != "upload" =>
@@ -394,9 +504,6 @@ impl Queue {
         for job in &self.jobs {
             if job.status != "done" && job.validate_queue(prefs).is_err() {
                 return Err("Move unfinished jobs before deleting their queue".into());
-            }
-            if self.prefs.global_limit != prefs.global_limit && job.active() && job.reserved() {
-                return Err("Pause external downloads before changing the aggregate limit".into());
             }
         }
         Ok(())
@@ -465,7 +572,42 @@ impl Queue {
         })?;
         Ok(skipped)
     }
-    pub(crate) fn add(&mut self, mut j: Job, paused: Option<bool>) -> Answer<bool> {
+    pub(crate) fn add(&mut self, j: Job, paused: Option<bool>) -> Answer<bool> {
+        self.insert(
+            j,
+            paused,
+            if self.prefs.dedupe { "skip" } else { "auto" },
+            &mut vec![],
+        )
+    }
+    pub fn checked(&mut self, jobs: Vec<Job>, policy: &str) -> Answer<AddResult> {
+        if jobs.is_empty() || !matches!(policy, "ask" | "skip" | "open" | "rename" | "overwrite") {
+            return Err("Invalid add request".into());
+        }
+        let mut result = AddResult::default();
+        self.change(|s| {
+            for mut j in jobs {
+                j.source = decode(j.source.trim())?;
+                if s.insert(j, None, policy, &mut result.duplicates)? {
+                    result.added += 1;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(result)
+    }
+    fn insert(
+        &mut self,
+        mut j: Job,
+        paused: Option<bool>,
+        policy: &str,
+        duplicates: &mut Vec<Duplicate>,
+    ) -> Answer<bool> {
+        if j.source.contains(['\r', '\n', '\0']) {
+            return Err("Invalid source".into());
+        }
+        j.overwrite = false;
+        j.schedule_stop = false;
         j.validate_queue(&self.prefs)?;
         j.token = format!("{:016x}", getrandom::u64().map_err(err)?);
         j.private_headers = !j.headers.is_empty();
@@ -488,6 +630,32 @@ impl Queue {
                 .into();
         } else {
             let u = Url::parse(&j.source).map_err(err)?;
+            if !j.explicit_limit && j.limit == 0 {
+                j.limit = self.prefs.limit
+            }
+            if let Some(host) = u.host_str() {
+                let rules = &self.prefs.site_rules;
+                let rule = rules
+                    .iter()
+                    .find(|r| {
+                        let suffix = r.host.to_ascii_lowercase();
+                        host == suffix
+                            || host.strip_suffix(&suffix).is_some_and(|p| p.ends_with('.'))
+                    })
+                    .or_else(|| rules.iter().find(|r| r.host == "*"));
+                if let Some(r) = rule {
+                    if j.category.is_empty() {
+                        j.category.clone_from(&r.category)
+                    }
+                    if j.proxy.is_empty() {
+                        j.proxy.clone_from(&r.proxy)
+                    }
+                    // Chrome and server requests arrive with the default already filled.
+                    if !j.explicit_limit && j.limit == self.prefs.limit {
+                        j.limit = r.limit
+                    }
+                }
+            }
             let path = u.path().to_lowercase();
             if let Some(s) = u.path_segments().and_then(|mut p| p.next_back()) {
                 name = s.into()
@@ -536,18 +704,59 @@ impl Queue {
         if self.prefs.organize {
             crate::organize::classify(&mut j, &self.dir);
         }
-        if self.prefs.dedupe
-            && !matches!(j.mode.as_str(), "upload" | "remote")
-            && self.jobs.iter().any(|old| {
-                old.dir == j.dir
-                    && old.source == j.source
-                    && !matches!(old.mode.as_str(), "upload" | "remote")
-                    && (old.active() || matches!(old.status.as_str(), "queued" | "paused"))
-            })
-        {
-            return Ok(false);
+        if !matches!(j.mode.as_str(), "remote" | "upload") && policy != "auto" {
+            let key = normalized(&j.source);
+            let old = self
+                .jobs
+                .iter()
+                .filter(|x| x.dir == j.dir && !matches!(x.mode.as_str(), "remote" | "upload"))
+                .find(|x| normalized(&x.source) == key);
+            let path = j.dir.join(old.map_or(&j.name, |x| &x.name));
+            let exists = path.is_file();
+            if policy == "open" && !exists {
+                return Err("File no longer exists".into());
+            }
+            if let Some(expected) = j.duplicate_path.take()
+                && (expected != path || (old.is_none() && !exists))
+            {
+                return Err("Duplicate changed; check the destination again".into());
+            }
+            if old.is_some() || exists {
+                duplicates.push(Duplicate {
+                    source: j.source.clone(),
+                    existing_id: old.map(|x| x.id),
+                    status: old.map_or("disk", |x| &x.status).into(),
+                    path: path.clone(),
+                    exists_on_disk: exists,
+                });
+                match policy {
+                    "open" => {
+                        crate::desktop::open_download(&path)?;
+                        return Ok(false);
+                    }
+                    "overwrite" => {
+                        if let Some(x) = old {
+                            j.name.clone_from(&x.name);
+                        }
+                        if clean(&j.name) != j.name
+                            || path.is_symlink()
+                            || path.is_dir()
+                            || self.jobs.iter().any(|x| {
+                                x.dir == j.dir
+                                    && x.name.eq_ignore_ascii_case(&j.name)
+                                    && x.status != "done"
+                            })
+                        {
+                            return Err("Destination in use or unsafe".into());
+                        }
+                        j.overwrite = true;
+                    }
+                    "rename" => {}
+                    _ => return Ok(false),
+                }
+            }
         }
-        if j.mode != "upload" {
+        if j.mode != "upload" && !j.overwrite {
             let base = PathBuf::from(&j.name);
             let mut n = 1;
             while j.dir.join(&j.name).exists()
@@ -596,10 +805,16 @@ impl Queue {
         Ok(true)
     }
     pub fn http_budget(&self) -> u32 {
-        let cap = self.prefs.global_limit;
+        let (day, time) = local_time();
+        let cap = self.prefs.limit_at(day, time);
+        // Zero means unlimited to the HTTP worker, even after a cap reduction.
         if cap == 0 {
-            return 0;
+            0
+        } else {
+            self.remaining(cap).max(1)
         }
+    }
+    fn remaining(&self, cap: u32) -> u32 {
         self.jobs
             .iter()
             .filter(|j| j.active() && j.reserved())
@@ -608,17 +823,28 @@ impl Queue {
             })
     }
     pub fn next_job(&mut self) -> Option<&mut Job> {
-        let mut local = windows_sys::Win32::Foundation::SYSTEMTIME::default();
-        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
-        self.select_job(local.wDayOfWeek, local.wHour * 60 + local.wMinute, now_ms())
+        let (day, time) = local_time();
+        self.select_job(day, time, now_ms())
     }
     fn select_job(&mut self, day: u16, minute: u16, now: u64) -> Option<&mut Job> {
+        for j in &mut self.jobs {
+            if j.status == "running"
+                && self
+                    .prefs
+                    .queues
+                    .iter()
+                    .any(|l| l.stop_outside && l.name == j.queue && !l.allows(day, minute))
+            {
+                j.status = "stopping".into();
+                j.schedule_stop = true;
+            }
+        }
         let mut active = 0;
         let mut hosts = HashMap::new();
         let mut lanes = HashMap::new();
         let mut has_http = false;
-        let available = self.http_budget();
-        let global = self.prefs.global_limit;
+        let global = self.prefs.limit_at(day, minute);
+        let available = self.remaining(global);
         // An external helper's rate cannot be changed after launch. Reserve one
         // parallel slot for it while HTTP workers share all unreserved bandwidth.
         let slots = if self.parallel > 128 {
@@ -701,6 +927,7 @@ impl Queue {
             .ok_or("Không tìm thấy tác vụ")?;
         let j = &mut self.jobs[i];
         match (op, j.status.as_str()) {
+            ("pause", "stopping") if j.schedule_stop => j.schedule_stop = false,
             ("pause", "queued") => {
                 j.status = "paused".into();
                 j.retry_at = 0;
@@ -720,13 +947,56 @@ impl Queue {
                 j.finished_at = 0;
                 j.idle();
             }
-            ("remove", "paused" | "error" | "done" | "queued") => {
+            ("remove" | "remove_files", "paused" | "error" | "done" | "queued") => {
+                if j.mode != "upload" {
+                    if !j.token.bytes().all(|c| c.is_ascii_hexdigit()) || !j.dir.is_absolute() {
+                        return Err("Invalid temporary path".into());
+                    }
+                    for suffix in ["part", "part.json", "new"] {
+                        let path = j
+                            .dir
+                            .join(format!(".fluxdown-{}-{}.{suffix}", j.id, j.token));
+                        if path.is_dir() && !path.is_symlink() {
+                            fs::remove_dir_all(path).map_err(err)?
+                        } else if path.try_exists().map_err(err)? {
+                            fs::remove_file(path).map_err(err)?
+                        }
+                    }
+                    let path = j.dir.join(&j.name);
+                    if op == "remove_files" && path.try_exists().map_err(err)? {
+                        if clean(&j.name) != j.name || !path.is_file() || path.is_symlink() {
+                            return Err("Not a regular download".into());
+                        }
+                        recycle(&path)?;
+                    }
+                }
                 self.jobs.remove(i);
             }
             _ => return Err("Trạng thái đã thay đổi".into()),
         }
         Ok(())
     }
+}
+fn recycle(path: &Path) -> Answer<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NO_UI, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    if wide[..wide.len() - 2].contains(&0) || path.to_string_lossy().contains(['*', '?']) {
+        return Err("Invalid path".into());
+    }
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NO_UI) as u16,
+        ..Default::default()
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 || op.fAnyOperationsAborted != 0 {
+        return Err(format!("Delete failed ({code})"));
+    }
+    Ok(())
 }
 pub(crate) fn clean(s: &str) -> String {
     let mut s = s
@@ -774,6 +1044,149 @@ fn decode(s: &str) -> Answer<String> {
     }
     Ok(s.into())
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct Backup {
+    pub prefs: Preferences,
+    pub desktop: Option<crate::desktop::Settings>,
+}
+fn ef_header(key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "referer" => Some("referer"),
+        "cookie" => Some("cookie"),
+        "user-agent" => Some("User-Agent"),
+        _ => None,
+    }
+}
+fn export_text(jobs: &[&Job], kind: &str) -> Answer<String> {
+    let mut out = String::new();
+    for j in jobs {
+        match kind {
+            "txt" => out.push_str(&format!("{}\r\n", j.source)),
+            "ef2" => {
+                out.push_str(&format!("<\r\n{}\r\n", j.source));
+                for line in j.headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && let Some(key) = ef_header(k)
+                    {
+                        out.push_str(&format!("{key}: {}\r\n", v.trim()));
+                    }
+                }
+                out.push_str(&format!("filename: {}\r\n>\r\n", j.name));
+            }
+            _ => return Err("Unknown list format".into()),
+        }
+    }
+    Ok(out)
+}
+fn parse_list(text: &str) -> Answer<Vec<Job>> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.starts_with('[') {
+        #[derive(Deserialize)]
+        struct Link {
+            source: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            category: String,
+        }
+        let links: Vec<Link> = serde_json::from_str(text).map_err(err)?;
+        return Ok(links
+            .into_iter()
+            .map(|x| Job {
+                source: x.source,
+                name: x.name,
+                category: x.category,
+                ..Default::default()
+            })
+            .collect());
+    }
+    let mut jobs = vec![];
+    let mut lines = text.lines().map(str::trim).filter(|x| !x.is_empty());
+    while let Some(line) = lines.next() {
+        let mut job = Job::default();
+        if let Some(rest) = line.strip_prefix('<') {
+            job.source = if rest.is_empty() {
+                lines.next().ok_or("Missing URL")?
+            } else {
+                rest.trim()
+            }
+            .into();
+            loop {
+                let field = lines.next().ok_or("Missing EF2 terminator")?;
+                if field == ">" {
+                    break;
+                }
+                let (key, value) = field.split_once(':').ok_or("Invalid EF2 field")?;
+                if key.eq_ignore_ascii_case("filename") {
+                    job.name = value.trim().into()
+                } else if let Some(k) = ef_header(key) {
+                    if !job.headers.is_empty() {
+                        job.headers.push('\n')
+                    }
+                    job.headers.push_str(&format!("{k}: {}", value.trim()));
+                }
+            }
+        } else {
+            job.source = line.into()
+        }
+        jobs.push(job);
+    }
+    Ok(jobs)
+}
+impl Queue {
+    pub fn export_list(&self, kind: &str, path: &Path) -> Answer<()> {
+        if !matches!(kind, "txt" | "ef2" | "json") {
+            return Err("Unknown list format".into());
+        }
+        let jobs: Vec<_> = self
+            .jobs
+            .iter()
+            .rev()
+            .filter(|j| !matches!(j.mode.as_str(), "upload" | "remote"))
+            .collect();
+        let text = if kind == "json" {
+            let links: Vec<_> = jobs
+                .iter()
+                .map(|j| serde_json::json!({"source":j.source,"name":j.name,"category":j.category}))
+                .collect();
+            serde_json::to_string_pretty(&links).map_err(err)?
+        } else {
+            export_text(&jobs, kind)?
+        };
+        fs::write(path, text).map_err(err)
+    }
+    pub fn import_list(&mut self, path: &Path) -> Answer<AddResult> {
+        let mut jobs = parse_list(&fs::read_to_string(path).map_err(err)?)?;
+        for job in &mut jobs {
+            job.dir = self.dir.clone();
+            job.mode = if job.headers.is_empty() {
+                self.prefs.mode.clone()
+            } else {
+                "http".into()
+            };
+        }
+        self.checked(jobs, if self.prefs.dedupe { "skip" } else { "rename" })
+    }
+}
+pub(crate) fn run_job(state: &Shared, job: &Job) -> Result<(), crate::transfer::Failure> {
+    if !job.overwrite {
+        return crate::transfer::run(state, job);
+    }
+    // Only replace the original after the engine has finalized a complete file.
+    let mut staged = job.clone();
+    staged.name = format!(".fluxdown-{}-{}.new", job.id, job.token);
+    crate::transfer::run(state, &staged)?;
+    let new = job.dir.join(&staged.name);
+    if let Err(e) = fs::rename(&new, job.dir.join(&job.name)) {
+        let part = new.with_extension("part");
+        if !part.exists() {
+            let _ = fs::rename(new, part);
+        }
+        return Err(err(e).into());
+    }
+    Ok(())
+}
 pub fn schedule(q: Shared) {
     thread::spawn(move || {
         loop {
@@ -798,6 +1211,7 @@ pub fn schedule(q: Shared) {
                 let Some(j) = state.next_job() else {
                     continue;
                 };
+                j.schedule_stop = false;
                 j.status = "running".into();
                 j.started_at = now_ms();
                 j.retry_at = 0;
@@ -817,7 +1231,7 @@ pub fn schedule(q: Shared) {
             let state = q.clone();
             thread::spawn(move || {
                 let start = Instant::now();
-                let result = crate::transfer::run(&state, &job);
+                let result = run_job(&state, &job);
                 let completed = result.is_ok();
                 let mut s = state.lock().unwrap();
                 let Queue { jobs, prefs, .. } = &mut *s;
@@ -908,8 +1322,72 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
     #[test]
+    fn schedule_stop_and_speed() {
+        let mut q = Queue::load(PathBuf::new(), PathBuf::new()).unwrap();
+        q.prefs = serde_json::from_str(r#"{
+            "queues":[{"name":"","days":2,"parallel":1,"start":"09:00","end":"17:00","stop_outside":true}],
+            "global_limit":40,
+            "speed_schedule":[{"days":2,"from":"09:00","to":"17:00","limit":90}]
+        }"#).unwrap();
+        q.parallel = 1;
+        q.jobs.push(Job {
+            status: "running".into(),
+            mode: "multi".into(),
+            ..Default::default()
+        });
+        assert!(q.select_job(1, 1020, 0).is_none());
+        assert_eq!(q.jobs[0].status, "stopping");
+        q.jobs[0].finish(Err(crate::transfer::Failure::Stop("".into())), &q.prefs, 0);
+        assert!(q.select_job(1, 1020, 0).is_none());
+        assert_eq!(q.jobs[0].stage, "scheduled");
+        assert_eq!(q.prefs.limit_at(1, 1020), 40);
+        assert_eq!(q.select_job(1, 540, 0).unwrap().effective_limit, 90);
+        q.action(0, "pause").unwrap();
+        assert!(q.select_job(1, 540, 0).is_none());
+        assert_eq!(q.jobs[0].stage, "paused");
+        let backup = Backup {
+            prefs: q.prefs,
+            desktop: Some(Default::default()),
+        };
+        let restored: Backup =
+            serde_json::from_slice(&serde_json::to_vec(&backup).unwrap()).unwrap();
+        assert!(restored.desktop.is_some());
+        assert_eq!(restored.prefs.limit_at(1, 540), 90);
+        assert!(restored.prefs.queues[0].stop_outside);
+    }
+    #[test]
+    fn portable_and_lists() {
+        let root = std::env::temp_dir().join(format!("sdm-{}", getrandom::u64().unwrap()));
+        let exe = root.join("app.exe");
+        assert_ne!(data_root_for(&exe).unwrap(), root.join("data"));
+        fs::create_dir_all(root.join("data")).unwrap();
+        assert_eq!(data_root_for(&exe).unwrap(), root.join("data"));
+        let job = Job {
+            source: "https://example.org/file".into(),
+            name: "a.zip".into(),
+            headers: "referer: https://example.org/\ncookie: a=b\nUser-Agent: test".into(),
+            ..Default::default()
+        };
+        let text = export_text(&[&job], "ef2").unwrap();
+        let parsed = parse_list(&text).unwrap();
+        assert_eq!(parsed[0].headers, job.headers);
+        assert_eq!(parsed[0].name, job.name);
+        assert!(parse_list("<\nhttps://example.org").is_err());
+        let mut q = Queue::load(root.join("queue.json"), root.clone()).unwrap();
+        for kind in ["ef2", "json", "txt"] {
+            q.jobs = vec![job.clone()];
+            let path = root.join(kind);
+            q.export_list(kind, &path).unwrap();
+            q.jobs.clear();
+            assert_eq!(q.import_list(&path).unwrap().added, 1);
+            assert_eq!(q.jobs[0].source, job.source);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn weekly_windows() {
         let mut lane = Lane {
+            stop_outside: false,
             name: "".into(),
             parallel: 0,
             days: 64,

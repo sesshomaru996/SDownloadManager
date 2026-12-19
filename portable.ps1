@@ -5,6 +5,8 @@ cargo build --locked --release
 if ($LASTEXITCODE) {throw 'Build failed'}
 $dir="target/S Download Manager"
 New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
+if ((Test-Path -LiteralPath "$dir/data") -and (Get-ChildItem -Force -LiteralPath "$dir/data")) { throw "Refusing to package user data" }
+New-Item -ItemType Directory -Force "$dir/data" | Out-Null
 Copy-Item target/release/aria2c.exe,target/release/rclone.exe,README.md $dir
 Copy-Item target/release/fluxdown.exe "$dir/S Download Manager.exe"
 Copy-Item extension $dir -Recurse -Force

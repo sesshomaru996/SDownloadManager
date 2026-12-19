@@ -94,9 +94,7 @@ pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Se
             "Another S Download Manager executable is registered for Windows startup".into(),
         );
     }
-    let path = app
-        .path()
-        .app_local_data_dir()
+    let path = crate::queue::data_root()
         .map_err(err)?
         .join("desktop.json");
     let tmp = path.with_extension("tmp");
@@ -134,7 +132,7 @@ fn show(app: &AppHandle) {
 }
 
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let path = app.path().app_local_data_dir()?.join("desktop.json");
+    let path = crate::queue::data_root()?.join("desktop.json");
     let settings: Settings = fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
