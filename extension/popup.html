@@ -30,6 +30,10 @@
         </svg>
       </button>
     </header>
+    <div class="health">
+      <span id="health" aria-live="polite"></span>
+      <button id="retry"></button>
+    </div>
     <button id="suspend" type="button" disabled></button>
     <section id="results">
       <div class="filters">
@@ -44,16 +48,6 @@
       </div>
     </section>
     <form id="connection" hidden>
-      <label for="method" id="methodLabel"></label>
-      <select id="method">
-        <option value="native">Chrome · Native Messaging</option>
-        <option value="http">HTTP · 127.0.0.1</option>
-      </select>
-      <p id="hint"></p>
-      <div id="manual" hidden>
-        <label for="endpoint" id="endpointLabel"></label>
-        <input type="password" id="endpoint" autocomplete="off" placeholder="http://127.0.0.1:…/" />
-      </div>
       <label><input type="checkbox" id="mediaPanel" /><span id="mediaLabel"></span></label>
       <p id="mediaHint"></p>
       <label><input type="checkbox" id="auto" /><span id="autoLabel"></span></label>
@@ -66,10 +60,6 @@
         <input type="number" id="minimum" min="0" step="1" value="0" />
         <p id="warning"></p>
       </fieldset>
-      <div class="actions">
-        <button id="disconnect" type="button"></button>
-        <button id="save"></button>
-      </div>
     </form>
     <footer>
       <span role="status"></span>

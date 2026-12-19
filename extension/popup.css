@@ -18,6 +18,7 @@ body {
   width: 430px;
 }
 header,
+.health,
 footer,
 .actions,
 label,
@@ -72,7 +73,7 @@ input[type='checkbox'] {
   flex: none;
 }
 main {
-  height: 292px;
+  height: 206px;
   overflow: auto;
   border-block: 1px solid var(--line);
 }
@@ -119,8 +120,7 @@ footer {
   padding-top: 0;
   overflow-wrap: anywhere;
 }
-#copy,
-#save {
+#copy {
   background: #087568;
   color: white;
   border-color: transparent;
@@ -128,8 +128,7 @@ footer {
   padding-inline: 16px;
   min-height: 42px;
 }
-#copy:hover,
-#save:hover {
+#copy:hover {
   background: #065e54;
 }
 button:disabled {
@@ -144,8 +143,7 @@ form {
   border-top: 1px solid var(--line);
   padding: 0 16px;
 }
-form label,
-form .actions {
+form label {
   padding-inline: 0;
 }
 form label[for] {
@@ -163,9 +161,34 @@ fieldset {
   margin: 0;
   min-width: 0;
 }
-form select,
 form input:not([type='checkbox']) {
   width: 100%;
   box-sizing: border-box;
   background: var(--soft);
+}
+
+.health {
+  padding-block: 6px;
+  font-size: 13px;
+  border-block: 1px solid var(--line);
+}
+.health::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.health[data-state="connected"]::before { background: #13a565; }
+.health[data-state="missing"]::before { background: #e44747; }
+.health[data-state="timeout"]::before { background: #eab308; }
+#retry {
+  margin-left: auto;
+  white-space: nowrap;
+  min-height: 30px;
+  padding: 4px 8px;
+}
+#suspend {
+  margin: 8px 16px;
 }

@@ -20,30 +20,46 @@ const send = $('#send')
 const form = $('#connection')
 const settings = $('#settings')
 const auto = $('#auto')
-const disconnect = $('#disconnect')
-const method = $('#method')
 const panel = $('#mediaPanel')
 const matches = ['http://*/*', 'https://*/*']
 const ids = ['fluxdown-media']
-let endpoint = ''
-const setup = t('Kết nối', 'Connect')
-settings.textContent = setup
-$('#endpointLabel').textContent = t('Liên kết riêng tư · Chia sẻ HTTP', 'Private link · HTTP sharing')
-$('#methodLabel').textContent = t('Kết nối', 'Connection')
+const retry = $('#retry')
+const health = $('#health')
+retry.textContent = t('Kiểm tra lại', 'Retry')
+async function checkConnection() {
+  retry.disabled = true
+  const bar = health.parentElement
+  bar.dataset.state = 'checking'
+  health.textContent = t('Đang kiểm tra…', 'Checking…')
+  let timer
+  try {
+    await Promise.race([
+      request('native'),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('Timeout')), 5000)
+      }),
+    ])
+    bar.dataset.state = 'connected'
+    health.textContent = t('Đã kết nối với S Download Manager', 'Connected to S Download Manager')
+  } catch (e) {
+    const missing = /not found|no such native application|not registered|forbidden|not installed/i.test(e.message)
+    bar.dataset.state = missing ? 'missing' : 'timeout'
+    health.textContent = missing
+      ? t('Chưa kết nối: app chưa cài/đăng ký native host. Mở app một lần để tự đăng ký.',
+          'Not connected: app not installed or native host not registered. Open the app once to register it.')
+      : t('App không phản hồi', 'App not responding')
+  } finally {
+    clearTimeout(timer)
+    retry.disabled = false
+  }
+}
+retry.onclick = checkConnection
+checkConnection()
 $('#mediaLabel').textContent = t('Hiện nút tải trên video', 'Show download controls on videos')
 $('#mediaHint').textContent = t(
   'Cần quyền đọc trang HTTP(S). Tải lại trang video sau khi bật.',
   'Requires HTTP(S) site access. Reload video pages after enabling.',
 )
-method.onchange = () => {
-  const manual = method.value === 'http'
-  $('#manual').hidden = !manual
-  $('#endpoint').required = manual
-  $('#hint').textContent = manual
-    ? t('Dán liên kết chia sẻ cục bộ. Chỉ lưu trong phiên này.', 'Paste the local sharing link. This session only.')
-    : t('Bật Chrome trong S Download Manager → Cài đặt → Kết nối. Duyệt yêu cầu trong Chia sẻ tệp.',
-        'Enable Chrome in S Download Manager → Settings → Integration. Review requests in File sharing.')
-}
 async function setPanel(enabled) {
   const current = await api.scripting.getRegisteredContentScripts({ ids })
   if (enabled && !current.length)
@@ -75,8 +91,6 @@ suspend.onclick = async () => {
   await api.storage.session.set({ suspendedUntil: until })
   showSuspension(until)
 }
-disconnect.textContent = t('Ngắt kết nối', 'Disconnect')
-$('#save').textContent = t('Kiểm tra và lưu', 'Test and save')
 auto.onchange = () => {
   $('fieldset').hidden = !auto.checked
 }
@@ -84,9 +98,9 @@ function showSetup(open) {
   form.hidden = !open
   $('#results').hidden = scan.disabled = open
   settings.setAttribute('aria-expanded', String(open))
-  settings.textContent = open ? t('Quay lại', 'Back') : endpoint ? t('Cài đặt', 'Settings') : setup
+  settings.textContent = open ? t('Quay lại', 'Back') : t('Cài đặt', 'Settings')
   statusText.textContent = ''
-  if (open) method.focus()
+  if (open) panel.focus()
   else search.focus()
 }
 settings.onclick = () => showSetup(form.hidden)
@@ -95,10 +109,25 @@ const tokens = (id) =>
     .value.toLowerCase()
     .split(/[,;\s]+/)
     .filter(Boolean)
-form.onsubmit = async (e) => {
-  e.preventDefault()
+form.onsubmit = (e) => e.preventDefault()
+form.onchange = async (e) => {
+  if (e.target === panel) {
+    panel.disabled = true
+    try {
+      await setPanel(panel.checked)
+    } catch (error) {
+      panel.checked = !panel.checked
+      statusText.textContent = error.message
+      return
+    } finally {
+      panel.disabled = false
+    }
+    statusText.textContent = t('Đã lưu.', 'Saved.')
+    return
+  }
+  if (auto.checked && !form.reportValidity()) return
   const rules = {
-    endpoint: method.value === 'native' ? 'native' : $('#endpoint').value.trim(),
+    endpoint: 'native',
     auto: auto.checked,
     min_size: Number($('#minimum').value) * 1024,
     types: tokens('#types').map((x) => x.replace(/^\./, '')),
@@ -115,55 +144,26 @@ form.onsubmit = async (e) => {
     )
     return
   }
-  $('#save').disabled = disconnect.disabled = settings.disabled = true
-  statusText.textContent = t('Đang kết nối…', 'Connecting…')
   try {
-    const native = rules.endpoint === 'native'
-    const media = panel.checked
-    await request(rules.endpoint)
-    await setPanel(media)
-    await api.storage.local.set({ lang: t('vi', 'en'), rules: native ? rules : { endpoint: '' } })
-    if (native) await api.storage.session.remove('rules')
-    else await api.storage.session.set({ rules })
-    endpoint = rules.endpoint
-    await api.action.setBadgeText({ text: '' })
-    showSetup(false)
-    statusText.textContent = rules.auto
-      ? t('Đã bật tự bắt tải.', 'Auto forwarding enabled.')
-      : t('Đã kết nối.', 'Connected.')
+    await api.storage.local.set({ lang: t('vi', 'en'), rules })
+    statusText.textContent = t('Đã lưu.', 'Saved.')
   } catch (e) {
     statusText.textContent = t('Chưa lưu. ', 'Not saved. ') + e.message
-  } finally {
-    $('#save').disabled = settings.disabled = false
-    disconnect.disabled = !endpoint
   }
-}
-disconnect.onclick = async () => {
-  await api.storage.session.remove('rules')
-  await api.storage.local.set({ rules: { endpoint: '' } })
-  endpoint = $('#endpoint').value = ''
-  auto.checked = panel.checked = false
-  await setPanel(false)
-  auto.onchange()
-  disconnect.disabled = true
-  await api.action.setBadgeText({ text: '' })
-  statusText.textContent = t('Đã ngắt kết nối.', 'Disconnected.')
 }
 send.textContent = t('Gửi để duyệt', 'Request download')
 send.onclick = async () => {
-  if (!endpoint) return showSetup(true)
   const urls = [...selected].filter(webURL)
   send.disabled = true
   let n = 0
   try {
     if (!urls.length) throw Error('HTTP(S) only')
     for (const url of urls) {
-      await request(endpoint, url, { pageUrl })
+      await request('native', url, { pageUrl })
       n++
     }
     statusText.textContent = t('Chờ duyệt: ', 'Awaiting approval: ') + n + '/' + selected.size
   } catch (e) {
-    if (endpoint === 'native' && !n) showSetup(true)
     statusText.textContent = n + '/' + selected.size + ' · ' + e.message
   } finally {
     send.disabled = !selected.size
@@ -303,12 +303,7 @@ async function init() {
     api.action.getBadgeText({}),
     api.scripting.getRegisteredContentScripts({ ids }),
   ])
-  endpoint = rules?.endpoint ?? 'native'
-  method.value = endpoint && endpoint !== 'native' ? 'http' : 'native'
-  $('#endpoint').value = method.value === 'http' ? endpoint : ''
-  method.onchange()
   panel.checked = !!scripts.length
-  disconnect.disabled = !endpoint
   auto.checked = !!rules?.auto
   $('#minimum').value = (rules.min_size || 0) / 1024
   showSuspension((await api.storage.session.get('suspendedUntil')).suspendedUntil)
@@ -319,7 +314,6 @@ async function init() {
   await scan.onclick()
   settings.disabled = false
   if (badge === '!') {
-    showSetup(true)
     statusText.textContent = t(
       'Gửi thất bại. Kiểm tra kết nối và liên kết.',
       'Could not send. Check the connection and URL.',
