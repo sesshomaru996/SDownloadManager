@@ -14,6 +14,12 @@
   --accent: #2871cd;
   --status: #58d9a5;
 }
+html {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
 body {
   margin: 0;
   box-sizing: border-box;

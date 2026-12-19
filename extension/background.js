@@ -90,7 +90,7 @@ async function forward(info, item) {
 api.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== api.runtime.id || !sender.tab) return
   if (message?.op === 'video') {
-    forwardVideo(message, sender).then(ok => reply({ ok }), () => reply({ ok: false }))
+    forwardVideo(message, sender).then(ok => reply({ ok, error: ok ? '' : 'Unsupported page' }), e => reply({ ok: false, error: String(e?.message || e).slice(0, 120) }))
     return true
   }
   if (message?.op !== 'media') return

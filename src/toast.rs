@@ -57,6 +57,7 @@ pub fn enqueue(app: &AppHandle, id: u64) {
                         .position(x, y)
                         .resizable(false)
                         .decorations(false)
+                        .shadow(false)
                         .always_on_top(true)
                         .skip_taskbar(true)
                         .focused(false)

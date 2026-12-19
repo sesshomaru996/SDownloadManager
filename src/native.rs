@@ -253,6 +253,8 @@ struct Reply {
     types: String,
     bypass: bool,
     min_size: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    error: String,
 }
 
 fn receive(
@@ -364,7 +366,11 @@ pub fn run_host() -> bool {
             wake,
         )
     })();
-    let body = serde_json::to_string(&result.unwrap_or_default()).unwrap();
+    let reply = result.unwrap_or_else(|error| Reply {
+        error: error.chars().take(200).collect(),
+        ..Default::default()
+    });
+    let body = serde_json::to_string(&reply).unwrap();
     let mut output = io::stdout().lock();
     let _ = output
         .write_all(&(body.len() as u32).to_le_bytes())

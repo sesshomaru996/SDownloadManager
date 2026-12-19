@@ -111,6 +111,6 @@ async function request(endpoint, url, metadata = {}) {
   if (url !== undefined && !target) throw Error('HTTP(S) only')
   const message = target ? await nativeMessage(target, metadata) : { ping: true }
   const reply = await api.runtime.sendNativeMessage('app.fluxdown.desktop', message)
-  if (decision(reply) === 'error') throw Error('S Download Manager inbox')
+  if (decision(reply) === 'error') throw Error(reply?.error || 'S Download Manager inbox')
   return reply
 }

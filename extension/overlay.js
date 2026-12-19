@@ -9,6 +9,7 @@
   }
 
   const api = globalThis.browser || chrome
+  const SPECIAL = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|facebook\.com|instagram\.com|tiktok\.com|twitch\.tv|dailymotion\.com|x\.com|twitter\.com|bilibili\.com)$/i
   const VIDEO_PATH = /\/(watch|shorts|live|embed|clip|reel|reels|video|videos|v|status|p|tv)\b|^\/[\w-]{11}$|\/\d{6,}/i
 
   // Hover previews and feeds play videos on pages that are not the video's own page (YouTube home,
@@ -27,7 +28,7 @@
     return ''
   }
   const vi = api.i18n.getUILanguage().startsWith('vi')
-  const label = vi ? '⬇ Tải video' : '⬇ Download video'
+  const label = vi ? 'Tải video' : 'Download video'
   const items = new Map()
   let pointer
 
@@ -43,15 +44,21 @@
       button.disabled = true
       try {
         const own = videoPageUrl(video)
-        if (!own && !/^https?:/.test(video.currentSrc)) throw Error('no-link')
+        if (!own && SPECIAL.test(location.hostname)) throw Error('no-link')
         const result = await api.runtime.sendMessage({ op: 'video', pageUrl: own || location.href, title: document.title, src: video.currentSrc })
-        if (!result?.ok) throw Error()
-        button.textContent = '✓'
+        if (!result?.ok) throw Error(result?.error || 'unknown')
+        button.textContent = vi ? 'Đã gửi' : 'Sent'
       } catch (e) {
-        button.textContent = e.message === 'no-link' ? (vi ? 'Mở video rồi bấm lại' : 'Open the video, then retry')
-          : vi ? 'Không kết nối được' : 'Cannot connect'
+        // Show the real reason: "Cannot connect" alone gives nobody anything to act on.
+        // After the extension is reloaded, pages that were already open keep a dead copy of this script.
+        const stale = /context invalidated|Receiving end|message port closed/i.test(e.message)
+        const reason = e.message === 'no-link' ? (vi ? 'Mở video rồi bấm lại' : 'Open the video, then retry')
+          : stale ? (vi ? 'Tải lại trang (F5) rồi bấm lại' : 'Reload the page (F5), then retry')
+          : (vi ? 'Lỗi: ' : 'Error: ') + (e.message || '').slice(0, 80)
+        button.textContent = reason
+        console.warn('S Download Manager:', e.message)
       }
-      setTimeout(() => { button.textContent = label; button.disabled = false }, 2000)
+      setTimeout(() => { button.textContent = label; button.disabled = false }, 5000)
     }
     host.attachShadow({ mode: 'closed' }).append(button)
     const item = { host, button, last: Date.now() }
