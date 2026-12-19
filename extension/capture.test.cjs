@@ -125,10 +125,12 @@ async function test() {
   rules.endpoint = 'native'
   await ctx.request('native')
   assert.equal(sent[3].ping, true)
-  assert.equal(await ctx.forward({ linkUrl: item.url, stream: true, pageUrl: 'https://page.test/' }), true)
+  assert.equal(await ctx.forward({ linkUrl: item.url, stream: true, stream_video_id: 2, stream_audio_id: 0, pageUrl: 'https://page.test/' }), true)
   assert.equal(sent[4].capture, false)
   assert.equal(sent[4].headers, 'Cookie: a=1; b=2\nReferer: https://page.test/\nUser-Agent: Test UA')
   assert.equal(sent[4].stream, true)
+  assert.equal(sent[4].stream_video_id, 2)
+  assert.equal(sent[4].stream_audio_id, 0)
   assert.equal(sent[4].url, 'https://example.test/file.ZIP?sig=1')
   assert.equal(await ctx.forward({ linkUrl: 'file:///private' }), false)
   assert.equal(sent.length, 5)

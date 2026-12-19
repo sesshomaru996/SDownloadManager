@@ -20,6 +20,10 @@ struct Request {
     #[serde(default)]
     stream: bool,
     #[serde(default)]
+    stream_video_id: Option<u16>,
+    #[serde(default)]
+    stream_audio_id: Option<u16>,
+    #[serde(default)]
     filename: String,
     #[serde(default)]
     size: u64,
@@ -67,6 +71,14 @@ impl Request {
             || self.url != u.as_str()
         {
             return Err("Invalid URL".into());
+        }
+        for index in [self.stream_video_id, self.stream_audio_id]
+            .into_iter()
+            .flatten()
+        {
+            if !self.stream || index >= 512 {
+                return Err("Invalid stream index".into());
+            }
         }
         if !valid_name(&self.filename) || self.mime.chars().count() > 255 {
             return Err("Invalid file metadata".into());
@@ -349,15 +361,16 @@ impl Request {
     fn job(&self, state: &crate::queue::Queue, opts: Options) -> Answer<Job> {
         self.validate()?;
         let headers = self.headers();
-        let mode = opts.mode.unwrap_or_else(|| {
-            if self.stream {
-                "stream".into()
-            } else if !headers.is_empty() {
+        // The capture dialog defaults private requests to adaptive HTTP.
+        let mode = if self.stream && matches!(opts.mode.as_deref(), None | Some("adaptive")) {
+            "stream".into()
+        } else {
+            opts.mode.unwrap_or_else(|| if !headers.is_empty() {
                 "adaptive".into()
             } else {
                 state.prefs.mode.clone()
-            }
-        });
+            })
+        };
         if !matches!(
             mode.as_str(),
             "auto" | "adaptive" | "http" | "multi" | "stream" | "torrent"
@@ -381,6 +394,8 @@ impl Request {
         }
         Ok(Job {
             source: self.url.clone(),
+            stream_video_id: self.stream_video_id,
+            stream_audio_id: self.stream_audio_id,
             headers,
             mode,
             name: crate::queue::clean(&name),
@@ -727,6 +742,28 @@ mod tests {
         let path = root.join("queue.json");
         let state = crate::queue::Queue::load(path.clone(), root.clone()).unwrap();
         let q = std::sync::Arc::new(std::sync::Mutex::new(state));
+        let mut stream: Request = serde_json::from_str(
+            r#"{"url":"https://example.org/a.mpd","stream":true,"stream_video_id":2,"stream_audio_id":0,"headers":"Cookie: secret"}"#,
+        ).unwrap();
+        let job = stream
+            .job(
+                &q.lock().unwrap(),
+                Options {
+                    mode: Some("adaptive".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(job.mode, "stream");
+        assert_eq!(
+            (job.stream_video_id, job.stream_audio_id),
+            (Some(2), Some(0))
+        );
+        stream.stream = false;
+        assert!(stream.validate().is_err());
+        stream.stream = true;
+        stream.stream_audio_id = Some(512);
+        assert!(stream.validate().is_err());
         let source = "https://example.org/a";
         fs::write(root.join("chrome-inbox.json"),r#"[{"url":"https://example.org/a","headers":"Cookie: secret","referrer":"https://example.org/"}]"#).unwrap();
         fs::write(root.join("a.zip"), b"existing").unwrap();

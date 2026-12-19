@@ -69,7 +69,7 @@ function buildHeaders(cookies, referrer, ua) {
   return headers
 }
 
-async function nativeMessage(target, { item, stream, pageUrl }) {
+async function nativeMessage(target, { item, stream, pageUrl, stream_video_id, stream_audio_id }) {
   const url = target.href
   const page = webURL(item?.referrer || pageUrl)
   const referrer = page?.href
@@ -85,6 +85,10 @@ async function nativeMessage(target, { item, stream, pageUrl }) {
   }
   const headers = buildHeaders(cookies, referrer, navigator.userAgent)
   const message = { url, stream: !!stream, capture: !!item, referrer, headers }
+  if (stream) {
+    if (stream_video_id != null) message.stream_video_id = stream_video_id
+    if (stream_audio_id != null) message.stream_audio_id = stream_audio_id
+  }
   if (item) {
     message.filename = basename(item, target).replace(/[\x00-\x1f]/g, '').slice(0, 255)
     message.size = downloadSize(item)
@@ -103,7 +107,7 @@ async function request(endpoint, url, metadata = {}) {
     if (decision(reply) === 'error') throw Error('S Download Manager inbox')
     return reply
   }
-  if (metadata.stream && !/\.(m3u8|mpd)$/i.test(target?.pathname)) throw Error('Use native mode')
+  if (metadata.stream && (metadata.stream_video_id != null || metadata.stream_audio_id != null || !/\.(m3u8|mpd)$/i.test(target?.pathname))) throw Error('Use native mode')
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-f0-9]{48}\/$/.test(endpoint) || !URL.canParse(endpoint))
     throw Error('S Download Manager URL')
   const options = { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5000) }

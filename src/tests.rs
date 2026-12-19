@@ -274,6 +274,44 @@ fn preferences_queue_and_host_limits() {
     fs::remove_dir_all(&s.dir).unwrap()
 }
 #[test]
+fn stream_headers_mapping_and_time() {
+    let mut job = Job {
+        source: "https://example.test/media.mpd".into(),
+        headers: "Cookie: sid=x\nReferer: https://page.test/\r\nUser-Agent: UA".into(),
+        stream_video_id: Some(2),
+        stream_audio_id: Some(0),
+        ..Default::default()
+    };
+    let args = transfer::stream_args(&job).unwrap();
+    for pair in [
+        [
+            "-headers",
+            "Cookie: sid=x\r\nReferer: https://page.test/\r\n",
+        ],
+        ["-user_agent", "UA"],
+        ["-referer", "https://page.test/"],
+        ["-map", "0:v:2"],
+        ["-map", "0:a:0"],
+        ["-allowed_extensions", "ALL"],
+        ["-protocol_whitelist", "file,http,https,tcp,tls,crypto"],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair));
+    }
+    job.headers.push_str("\nHost: bad");
+    assert!(transfer::stream_args(&job).is_err());
+    let mut progress = transfer::StreamProgress::default();
+    progress.duration = transfer::stream_duration("  Duration: 00:01:40.00, start: 0");
+    progress.parse("out_time_ms=25000000");
+    progress.parse("speed= 2.0x");
+    progress.apply(&mut job, 5000);
+    assert_eq!((job.bytes, job.total, job.speed), (5000, 20000, 400));
+    assert_eq!((job.total - job.bytes) / job.speed, 37);
+    assert_eq!(transfer::stream_duration("Duration: N/A"), None);
+    assert!(transfer::check_duration(progress.duration, 95.).is_ok());
+    assert!(transfer::check_duration(progress.duration, 105.1).is_err());
+}
+
+#[test]
 #[ignore = "Needs FFmpeg on PATH"]
 fn local_hls() {
     let q = setup();
@@ -298,14 +336,33 @@ fn local_hls() {
     assert!(status.success());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/sample.m3u8", listener.local_addr().unwrap());
-    let job = enqueue(&q, url);
+    q.lock()
+        .unwrap()
+        .add_batch(vec![Job {
+            source: url,
+            dir: dir.clone(),
+            headers: "Cookie: sid=x\nReferer: https://page.test/\nUser-Agent: UA".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+    let job = {
+        let mut state = q.lock().unwrap();
+        state.jobs[0].status = "running".into();
+        state.jobs[0].clone()
+    };
     let root = dir.clone();
     thread::spawn(move || {
         for stream in listener.incoming().take(2) {
             let mut conn = stream.unwrap();
             let mut buf = [0; 4096];
             let n = conn.read(&mut buf).unwrap();
-            let path = if String::from_utf8_lossy(&buf[..n]).starts_with("GET /sample.m3u8 ") {
+            let request = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                request.contains("Cookie: sid=x")
+                    && request.contains("Referer: https://page.test/")
+            );
+            assert!(request.contains("User-Agent: UA"));
+            let path = if request.starts_with("GET /sample.m3u8 ") {
                 "sample.m3u8"
             } else {
                 "sample0.ts"

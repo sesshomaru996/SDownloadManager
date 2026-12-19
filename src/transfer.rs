@@ -30,7 +30,7 @@ pub(crate) fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle>
 }
 use std::{
     fs::{self, File},
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -790,6 +790,123 @@ fn folder_size(path: &Path) -> u64 {
         .map(|e| folder_size(&e.path()))
         .sum()
 }
+pub(crate) fn stream_args(j: &Job) -> Answer<Vec<String>> {
+    let mut args = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-allowed_extensions".into(),
+        "ALL".into(),
+        "-protocol_whitelist".into(),
+        "file,http,https,tcp,tls,crypto".into(),
+    ];
+    let mut headers = String::new();
+    for line in j.headers.lines().filter(|s| !s.is_empty()) {
+        let (key, value) = line.split_once(':').ok_or("Invalid stream header")?;
+        if line.contains(char::is_control) {
+            return Err("Invalid stream header".into());
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "user-agent" => args.extend(["-user_agent".into(), value.trim().into()]),
+            "cookie" | "referer" => {
+                if key.eq_ignore_ascii_case("referer") {
+                    args.extend(["-referer".into(), value.trim().into()]);
+                }
+                headers.push_str(line);
+                headers.push_str("\r\n");
+            }
+            _ => return Err("Unsupported stream header".into()),
+        }
+    }
+    if !headers.is_empty() {
+        args.extend(["-headers".into(), headers]);
+    }
+    args.extend(["-i".into(), j.source.clone()]);
+    if let Some(v) = j.stream_video_id {
+        args.extend(["-map".into(), format!("0:v:{v}")]);
+        if j.stream_audio_id.is_none() {
+            args.extend(["-map".into(), "0:a:0?".into()]);
+        }
+    }
+    if let Some(a) = j.stream_audio_id {
+        args.extend(["-map".into(), format!("0:a:{a}")]);
+    }
+    args.extend(["-c".into(), "copy".into(), "-f".into(), "mp4".into()]);
+    Ok(args)
+}
+
+pub(crate) fn stream_duration(line: &str) -> Option<f64> {
+    let mut fields = line
+        .trim()
+        .strip_prefix("Duration: ")?
+        .split(',')
+        .next()?
+        .split(':');
+    let mut next = || fields.next()?.parse::<f64>().ok();
+    let seconds = next()? * 3600. + next()? * 60. + next()?;
+    (seconds.is_finite() && seconds > 0.).then_some(seconds)
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StreamProgress {
+    pub duration: Option<f64>,
+    seconds: f64,
+    rate: f64,
+}
+
+impl StreamProgress {
+    pub fn parse(&mut self, line: &str) {
+        // FFmpeg reports microseconds even for the legacy out_time_ms key.
+        if let Some(v) = line.strip_prefix("out_time_ms=") {
+            self.seconds = v.parse::<u64>().unwrap_or_default() as f64 / 1e6;
+        } else if let Some(v) = line.strip_prefix("speed=") {
+            self.rate = v.trim().trim_end_matches('x').parse().unwrap_or_default();
+        }
+    }
+
+    pub fn apply(self, job: &mut Job, size: u64) {
+        job.bytes = size;
+        if let Some(duration) = self.duration.filter(|_| self.seconds > 0.) {
+            let bytes_per_second = size as f64 / self.seconds;
+            job.total = ((duration * bytes_per_second) as u64).max(size.saturating_add(1));
+            job.speed = (self.rate * bytes_per_second) as u64;
+            job.peak_speed = job.peak_speed.max(job.speed);
+        }
+    }
+}
+
+pub(crate) fn check_duration(expected: Option<f64>, actual: f64) -> Answer<()> {
+    if let Some(d) = expected {
+        if (actual - d).abs() > d * 0.05 {
+            return Err(format!(
+                "FFmpeg duration mismatch: {actual:.2}s vs {d:.2}s (limit 5%)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_stream(part: &Path, expected: Option<f64>) -> Answer<u64> {
+    let size = fs::metadata(part).map_err(err)?.len();
+    if size == 0 {
+        return Err("FFmpeg: empty output".into());
+    }
+    let probe = command("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(part)
+        .args(["-t", "0", "-c", "copy", "-f", "null", "-"])
+        .output()
+        .map_err(err)?;
+    let actual = String::from_utf8_lossy(&probe.stderr)
+        .lines()
+        .find_map(stream_duration)
+        .filter(|_| probe.status.success())
+        .ok_or("FFmpeg: cannot verify output duration")?;
+    check_duration(expected, actual)?;
+    Ok(size)
+}
 fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
     let limit = if j.effective_limit == 0 {
         j.limit
@@ -822,18 +939,7 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         }
         "stream" => {
             let mut c = command("ffmpeg");
-            c.args([
-                "-y",
-                "-protocol_whitelist",
-                "http,https,tcp,tls,crypto",
-                "-i",
-                &j.source,
-                "-c",
-                "copy",
-                "-f",
-                "mp4",
-            ])
-            .arg(part);
+            c.args(stream_args(j)?).arg(part);
             c
         }
         "remote" | "upload" => {
@@ -855,15 +961,24 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         }
         _ => return Err("Unknown mode".into()),
     };
+    let stream = j.mode == "stream";
     let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
-        .stdin(if j.mode == "stream" {
+        .stdin(if stream {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(if stream {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if stream {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
     let _guard = guard(&child).map_err(|e| {
@@ -871,6 +986,30 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         let _ = child.wait();
         err(e)
     })?;
+    let readers = if stream {
+        let media = std::sync::Arc::new(std::sync::Mutex::new(StreamProgress::default()));
+        let stderr = child.stderr.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let duration = media.clone();
+        let time = media.clone();
+        Some((
+            media,
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                    if let Some(d) = stream_duration(&String::from_utf8_lossy(&line)) {
+                        duration.lock().unwrap().duration.get_or_insert(d);
+                    }
+                }
+            }),
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    time.lock().unwrap().parse(&line);
+                }
+            }),
+        ))
+    } else {
+        None
+    };
     let mut io_time = Instant::now();
     let mut io_bytes = 0u64;
     let mut meter = Meter {
@@ -896,6 +1035,10 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                 &mut io,
             )
         } != 0;
+        let timing = readers.as_ref().map(|(media, _, _)| {
+            let size = folder_size(part);
+            (*media.lock().unwrap(), size)
+        });
         let ok = update(q, j.id, |item| {
             if item.status == "finishing" {
                 item.stage = "saving".into();
@@ -912,14 +1055,28 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                     io_time = Instant::now();
                 }
             }
+            if let Some((time, size)) = timing {
+                time.apply(item, size);
+            }
         });
-        let measure = j.mode != "upload";
+        let measure = !stream && j.mode != "upload";
         if ok.is_err() || (measure && meter.tick(q, j.id, folder_size(part)).is_err()) {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Paused".into());
         }
         if let Some(s) = status {
+            if let Some((media, stderr, stdout)) = readers {
+                let _ = stderr.join();
+                let _ = stdout.join();
+                if s.success() {
+                    let size = verify_stream(part, media.lock().unwrap().duration)?;
+                    update(q, j.id, |item| {
+                        item.bytes = size;
+                        item.total = size;
+                    })?;
+                }
+            }
             return if s.success() {
                 Ok(())
             } else {
