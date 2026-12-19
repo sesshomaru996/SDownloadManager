@@ -30,6 +30,7 @@
         </svg>
       </button>
     </header>
+    <button id="suspend" type="button" disabled></button>
     <section id="results">
       <div class="filters">
         <input id="query" type="search" autofocus />
@@ -61,7 +62,8 @@
         <input type="text" id="types" placeholder="zip, mp4, torrent" />
         <label for="excluded" id="excludedLabel"></label>
         <input type="text" id="excluded" placeholder="example.org, cdn.test" />
-        <label><input type="checkbox" id="pause" /><span id="pauseLabel"></span></label>
+        <label for="minimum" id="minimumLabel"></label>
+        <input type="number" id="minimum" min="0" step="1" value="0" />
         <p id="warning"></p>
       </fieldset>
       <div class="actions">

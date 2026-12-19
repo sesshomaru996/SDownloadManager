@@ -6,23 +6,28 @@ const manifest = JSON.parse(read('manifest.json'))
 const id = require('node:crypto').createHash('sha256').update(Buffer.from(manifest.key, 'base64'))
   .digest('hex').slice(0, 32).replace(/./g, n => String.fromCharCode(97 + parseInt(n, 16)))
 assert.ok(read('../src/native.rs').includes('chrome-extension://' + id + '/'))
-assert.ok(manifest.optional_permissions.includes('downloads'))
-assert.ok(!manifest.permissions.includes('downloads'))
+assert.ok(manifest.permissions.includes('downloads'))
+assert.ok(manifest.permissions.includes('cookies'))
 
 const rules = {
   endpoint: 'http://127.0.0.1:54321/' + '0'.repeat(48) + '/',
   types: ['zip'],
   excluded: ['private.test'],
   auto: true,
-  pause: true,
+  min_size: 1024,
 }
 const item = { id: 4, state: 'in_progress', url: 'https://example.test/file.ZIP?sig=1#hidden' }
 const event = { addListener() {}, hasListener: () => false }
 let badge,
   status = 202
-const paused = [],
+const session = {}
+let nativeReply = { ok: true }
+const holds = []
+const actions = [],
   sent = []
 const ctx = {
+  TextEncoder,
+  navigator: { userAgent: 'Test UA' },
   URL,
   URLSearchParams,
   AbortSignal,
@@ -37,13 +42,25 @@ const ctx = {
       sendNativeMessage: async (host, message) => {
         assert.equal(host, 'app.fluxdown.desktop')
         sent.push(message)
-        return { ok: true, types: 'mp4,rar' }
+        return message.ping ? { ok: true, types: 'mp4,rar' } : nativeReply
       },
     },
-    permissions: { onAdded: event },
+    cookies: { getAll: async ({ partitionKey }) => {
+      if (partitionKey) throw Error('unsupported')
+      return [{ name: 'a', value: '1' }, { name: 'b', value: '2' }]
+    } },
     contextMenus: { onClicked: event },
-    downloads: { onCreated: event, pause: (id) => paused.push(id) },
-    storage: { session: { get: async () => ({ rules }) } },
+    downloads: {
+      onCreated: event,
+      pause: async (id) => holds.push('pause ' + id),
+      resume: async (id) => holds.push('resume ' + id),
+      cancel: async (id) => actions.push('cancel ' + id),
+      erase: async ({ id }) => actions.push('erase ' + id),
+    },
+    storage: {
+      session: { get: async () => session, set: async (data) => Object.assign(session, data) },
+      local: { get: async () => ({}) },
+    },
   },
   fetch: async (endpoint, opts) => {
     assert.equal(endpoint, rules.endpoint)
@@ -55,6 +72,22 @@ const ctx = {
 }
 vm.runInNewContext(manifest.background.scripts.map(read).join('\n'), ctx)
 async function test() {
+  const defaults = await ctx.savedRules()
+  assert.equal(defaults.auto, true)
+  assert.equal(defaults.endpoint, 'native')
+  assert.ok(defaults.types.includes('opus'))
+  session.rules = rules
+  assert.equal(ctx.matchesDownload({ ...item, totalBytes: 1023 }, rules), false)
+  assert.equal(ctx.matchesDownload({ ...item, totalBytes: -1, fileSize: 1023 }, rules), false)
+  assert.equal(ctx.matchesDownload({ ...item, totalBytes: 1024 }, rules), true)
+  assert.equal(ctx.matchesDownload(item, rules), true)
+  assert.equal(ctx.buildHeaders([], '', 'bad\nInjected: x'), '')
+  assert.equal(ctx.decision({ ok: true, bypass: false }), 'cancel')
+  assert.equal(ctx.decision({ ok: true, bypass: true }), 'bypass')
+  assert.equal(ctx.decision({ ok: false }), 'error')
+  session.suspendedUntil = Date.now() + 600000
+  await ctx.onDownload(item)
+  session.suspendedUntil = 0
   for (const override of [
     { incognito: true },
     { paused: true },
@@ -75,22 +108,26 @@ async function test() {
   assert.equal(badge, 'OK')
   rules.auto = true
   status = 429
+  holds.length = 0
   await ctx.onDownload(item)
   assert.equal(badge, '!')
-  assert.equal(paused.length, 0)
+  assert.equal(actions.length, 0)
+  assert.deepEqual(holds, ['pause 4', 'resume 4'])
   status = 202
   await ctx.onDownload({ ...item, referrer: 'https://notprivate.test/' })
-  assert.equal(badge, 'II')
-  assert.deepEqual(paused, [4])
+  assert.equal(badge, 'OK')
+  assert.deepEqual(actions, ['cancel 4', 'erase 4'])
   rules.endpoint = 'http://public.test/'
   await ctx.onDownload(item)
   assert.equal(badge, '!')
   assert.equal(sent.length, 3)
-  assert.deepEqual(paused, [4])
+  assert.deepEqual(actions, ['cancel 4', 'erase 4'])
   rules.endpoint = 'native'
   await ctx.request('native')
   assert.equal(sent[3].ping, true)
-  assert.equal(await ctx.forward({ linkUrl: item.url, stream: true }), true)
+  assert.equal(await ctx.forward({ linkUrl: item.url, stream: true, pageUrl: 'https://page.test/' }), true)
+  assert.equal(sent[4].capture, false)
+  assert.equal(sent[4].headers, 'Cookie: a=1; b=2\nReferer: https://page.test/\nUser-Agent: Test UA')
   assert.equal(sent[4].stream, true)
   assert.equal(sent[4].url, 'https://example.test/file.ZIP?sig=1')
   assert.equal(await ctx.forward({ linkUrl: 'file:///private' }), false)
@@ -98,9 +135,25 @@ async function test() {
   await ctx.onDownload(item)
   assert.equal(sent.length, 6)
   assert.equal(sent[5].ping, true)
-  await ctx.onDownload({ ...item, filename: 'movie.MP4' })
+  await ctx.onDownload({ ...item, filename: 'C:\\tmp\\movie.MP4', totalBytes: 2048, mime: 'video/mp4' })
   assert.equal(sent.length, 8)
   assert.equal(sent[7].url, 'https://example.test/file.ZIP?sig=1')
+  assert.equal(sent[7].filename, 'movie.MP4')
+  assert.equal(sent[7].size, 2048)
+  assert.equal(sent[7].mime, 'video/mp4')
+  assert.equal(sent[7].capture, true)
+  assert.equal(actions.length, 4)
+  const video = { ...item, finalUrl: 'https://cdn.test/video.mp4', referrer: 'https://page.test/' }
+  nativeReply = { ok: false }
+  await ctx.onDownload(video)
+  assert.equal(badge, '!')
+  assert.equal(sent.at(-1).filename, 'video.mp4')
+  assert.equal(sent.at(-1).referrer, video.referrer)
+  nativeReply = { ok: true, bypass: true }
+  await ctx.onDownload(video)
+  await ctx.onDownload(video)
+  assert.equal(sent.length, 12)
+  assert.equal(actions.length, 4)
 }
 test().catch((e) => {
   console.error(e)

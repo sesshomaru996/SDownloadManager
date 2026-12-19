@@ -54,14 +54,27 @@ async function setPanel(enabled) {
       api.tabs.sendMessage(tab.id, { op: 'media-disable' }).catch(() => {})
   }
 }
-$('#autoLabel').textContent = t('Tự gửi URL tải xuống để duyệt', 'Forward download URLs for approval')
+$('#autoLabel').textContent = t('Tự động bắt tải', 'Automatically capture downloads')
 $('#typesLabel').textContent = t('Đuôi tệp · để trống để nhận tất cả', 'File extensions · blank for all')
 $('#excludedLabel').textContent = t('Bỏ qua tên miền và miền con', 'Skip domains and subdomains')
-$('#pauseLabel').textContent = t('Tạm dừng bản tải gốc sau khi gửi', 'Pause browser download after sending')
+$('#minimumLabel').textContent = t('Bỏ qua tệp nhỏ hơn (KB)', 'Skip files smaller than (KB)')
 $('#warning').textContent = t(
-  'URL có thể chứa mã riêng tư. Nếu từ chối, hãy tiếp tục bản tải đã dừng trong trình duyệt. Nếu không tạm dừng, cả hai có thể cùng tải.',
-  'URLs can contain private tokens. Resume paused downloads in the browser if rejected. Otherwise both apps may download the file.',
+  'App nhận thì bản gốc bị hủy. Native gửi cả cookie, trang giới thiệu và User-Agent.',
+  'Acceptance cancels the original. Native also sends cookies, referrer and User-Agent.',
 )
+const suspend = $('#suspend')
+function showSuspension(until) {
+  suspend.textContent = until > Date.now()
+    ? t('Tiếp tục bắt tải', 'Resume capture')
+    : t('Tạm dừng bắt tải 10 phút', 'Pause capture for 10 minutes')
+  suspend.disabled = false
+}
+suspend.onclick = async () => {
+  const { suspendedUntil } = await api.storage.session.get('suspendedUntil')
+  const until = suspendedUntil > Date.now() ? 0 : Date.now() + 600000
+  await api.storage.session.set({ suspendedUntil: until })
+  showSuspension(until)
+}
 disconnect.textContent = t('Ngắt kết nối', 'Disconnect')
 $('#save').textContent = t('Kiểm tra và lưu', 'Test and save')
 auto.onchange = () => {
@@ -87,7 +100,7 @@ form.onsubmit = async (e) => {
   const rules = {
     endpoint: method.value === 'native' ? 'native' : $('#endpoint').value.trim(),
     auto: auto.checked,
-    pause: $('#pause').checked,
+    min_size: Number($('#minimum').value) * 1024,
     types: tokens('#types').map((x) => x.replace(/^\./, '')),
     excluded: tokens('#excluded').map((x) => x.replace(/^\*\./, '')),
   }
@@ -107,11 +120,6 @@ form.onsubmit = async (e) => {
   try {
     const native = rules.endpoint === 'native'
     const media = panel.checked
-    const granted = await api.permissions.request({
-      origins: media ? matches : native ? [] : ['http://127.0.0.1/*'],
-      permissions: rules.auto ? ['downloads'] : [],
-    })
-    if (!granted) throw Error(t('Không được cấp quyền.', 'Permission denied.'))
     await request(rules.endpoint)
     await setPanel(media)
     await api.storage.local.set({ lang: t('vi', 'en'), rules: native ? rules : { endpoint: '' } })
@@ -121,7 +129,7 @@ form.onsubmit = async (e) => {
     await api.action.setBadgeText({ text: '' })
     showSetup(false)
     statusText.textContent = rules.auto
-      ? t('Đã bật tự gửi URL.', 'Auto forwarding enabled.')
+      ? t('Đã bật tự bắt tải.', 'Auto forwarding enabled.')
       : t('Đã kết nối.', 'Connected.')
   } catch (e) {
     statusText.textContent = t('Chưa lưu. ', 'Not saved. ') + e.message
@@ -134,7 +142,7 @@ disconnect.onclick = async () => {
   await api.storage.session.remove('rules')
   await api.storage.local.set({ rules: { endpoint: '' } })
   endpoint = $('#endpoint').value = ''
-  auto.checked = $('#pause').checked = panel.checked = false
+  auto.checked = panel.checked = false
   await setPanel(false)
   auto.onchange()
   disconnect.disabled = true
@@ -150,7 +158,7 @@ send.onclick = async () => {
   try {
     if (!urls.length) throw Error('HTTP(S) only')
     for (const url of urls) {
-      await request(endpoint, url)
+      await request(endpoint, url, { pageUrl })
       n++
     }
     statusText.textContent = t('Chờ duyệt: ', 'Awaiting approval: ') + n + '/' + selected.size
@@ -161,7 +169,8 @@ send.onclick = async () => {
     send.disabled = !selected.size
   }
 }
-let rows = [],
+let pageUrl,
+  rows = [],
   visible = [],
   error = false
 
@@ -274,6 +283,7 @@ scan.onclick = async () => {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true })
     const [frame] = await api.scripting.executeScript({ target: { tabId: tab.id }, func: collect })
     if (!Array.isArray(frame.result)) throw Error('No results')
+    pageUrl = tab.url
     rows = frame.result
     const current = new Set(rows.map((r) => r.url))
     for (const url of selected) if (!current.has(url)) selected.delete(url)
@@ -300,9 +310,10 @@ async function init() {
   panel.checked = !!scripts.length
   disconnect.disabled = !endpoint
   auto.checked = !!rules?.auto
-  $('#pause').checked = !!rules?.pause
-  $('#types').value = rules?.types?.join(', ') ?? defaults.types
-  $('#excluded').value = rules?.excluded?.join(', ') ?? defaults.excluded
+  $('#minimum').value = (rules.min_size || 0) / 1024
+  showSuspension((await api.storage.session.get('suspendedUntil')).suspendedUntil)
+  $('#types').value = rules?.types?.join(', ') ?? defaults.types.join(', ')
+  $('#excluded').value = rules?.excluded?.join(', ') ?? ''
   auto.onchange()
   showSetup(false)
   await scan.onclick()
@@ -313,9 +324,7 @@ async function init() {
       'Gửi thất bại. Kiểm tra kết nối và liên kết.',
       'Could not send. Check the connection and URL.',
     )
-  } else if (badge === 'II')
-    statusText.textContent = t('Đã gửi và tạm dừng bản tải gốc.', 'Sent and paused browser download.')
-  else if (badge === 'OK')
+  } else if (badge === 'OK')
     statusText.textContent = t('Đang chờ duyệt trong S Download Manager.', 'Awaiting approval in S Download Manager.')
   if (badge) await api.action.setBadgeText({ text: '' })
 }

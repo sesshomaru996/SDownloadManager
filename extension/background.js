@@ -1,36 +1,58 @@
 if (typeof importScripts === 'function') importScripts('capture.js')
 
-api.runtime.onInstalled.addListener(() => {
+api.runtime.onInstalled.addListener(async () => {
   api.contextMenus.create({
     id: 'fluxdown',
     title: api.i18n.getUILanguage().startsWith('vi') ? 'Gửi tới S Download Manager' : 'Send to S Download Manager',
     contexts: ['link', 'video', 'audio', 'image'],
     targetUrlPatterns: ['http://*/*', 'https://*/*'],
   })
+  api.contextMenus.create({
+    id: 'toggle-auto',
+    title: api.i18n.getUILanguage().startsWith('vi') ? 'Tắt/Bật bắt tải tự động' : 'Toggle automatic capture',
+    contexts: ['action'],
+  })
+  if (!(await api.storage.local.get('rules')).rules) await api.storage.local.set({ rules: defaults })
 })
 
 async function forward(info, item) {
-  const rules = await savedRules()
-  if (item && (!rules || !matchesDownload(item, { ...rules, types: [] }))) return
   let text = '!'
   try {
-    if (item) {
-      const types = rules.endpoint === 'native' && await request('native')
-      if (!matchesDownload(item, types ? { ...rules, types: types.split(',') } : rules)) return
-    }
+    const rules = await savedRules()
     const url = item ? item.finalUrl || item.url : info.linkUrl || info.srcUrl
     if (!url) throw Error('Missing URL')
-    await request(rules?.endpoint ?? 'native', url, !!info?.stream)
-    text = 'OK'
-    // Acknowledgement means pending approval. Never cancel the original.
-    if (item && rules.pause) {
+    if (item) {
+      if (!matchesDownload(item, { ...rules, types: [] })) return
+      const key = 'bypass:' + webURL(url).href
+      const session = await api.storage.session.get(null)
+      if (session.suspendedUntil > Date.now() || session[key] > Date.now()) return
+      const expired = Object.keys(session).filter((k) => k.startsWith('bypass:') && session[k] <= Date.now())
+      if (expired.length) await api.storage.session.remove(expired)
+      // Hold the browser copy while the app decides, so it does not race ahead.
+      const held = await Promise.resolve()
+        .then(() => api.downloads.pause(item.id))
+        .then(() => true, () => false)
+      let handled = false
       try {
-        await api.downloads.pause(item.id)
-        text = 'II'
-      } catch {
-        // May already have finished; the URL is still in the inbox.
+        const prefs = rules.endpoint === 'native' ? await request('native') : {}
+        const types = prefs.types ? prefs.types.toLowerCase().split(/[,\s]+/).filter(Boolean) : rules.types
+        const min_size = Math.max(rules.min_size || 0, prefs.min_size || 0)
+        if (!matchesDownload(item, { ...rules, types, min_size })) return
+        const reply = await request(rules.endpoint, url, { item })
+        if (decision(reply) === 'bypass') {
+          await api.storage.session.set({ [key]: Date.now() + 120000 })
+          return
+        }
+        await api.downloads.cancel(item.id)
+        await api.downloads.erase({ id: item.id })
+        handled = true
+      } finally {
+        if (held && !handled) await api.downloads.resume(item.id).catch(() => {})
       }
+    } else {
+      await request(rules.endpoint, url, { stream: info.stream, pageUrl: info.frameUrl || info.pageUrl })
     }
+    text = 'OK'
   } catch {
     // Report the failure without exposing signed URLs or the session link.
     text = '!'
@@ -41,21 +63,22 @@ async function forward(info, item) {
 
 api.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.op !== 'media' || sender.id !== api.runtime.id || !sender.tab) return
-  forward({ linkUrl: message.url, stream: message.stream })
+  forward({ linkUrl: message.url, stream: message.stream, pageUrl: sender.url || sender.tab.url })
     .then((ok) => reply({ ok }), () => reply({ ok: false }))
   return true
 })
 
-api.contextMenus.onClicked.addListener((info) => {
+api.contextMenus.onClicked.addListener(async (info) => {
   if (info.menuItemId === 'fluxdown') return forward(info)
+  if (info.menuItemId === 'toggle-auto') {
+    const rules = await savedRules()
+    const storage = rules.endpoint && rules.endpoint !== 'native' ? api.storage.session : api.storage.local
+    await storage.set({ rules: rules.endpoint ? { ...rules, auto: !rules.auto } : defaults })
+    await api.storage.session.remove('suspendedUntil')
+  }
 })
 
-function watch() {
-  if (api.downloads && !api.downloads.onCreated.hasListener(onDownload))
-    api.downloads.onCreated.addListener(onDownload)
-}
 function onDownload(item) {
   return forward(null, item)
 }
-watch()
-api.permissions.onAdded.addListener(watch)
+api.downloads.onCreated.addListener(onDownload)
