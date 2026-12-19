@@ -40,6 +40,7 @@ const labels = {
   remove: t('Xóa khỏi danh sách', 'Remove from list'),
   settings: t('Cài đặt', 'Settings'),
   tools: t('Công cụ', 'Tools'),
+  inbox: t('Từ trình duyệt', 'From browser'),
   remote: t('Máy chủ từ xa', 'Remote files'),
   server: t('Chia sẻ tệp', 'File sharing'),
   close: t('Đóng', 'Close'),
@@ -114,7 +115,6 @@ function count(status) {
   return data.jobs.filter((j) => status === 'all' || j.status === status).length
 }
 function nav() {
-  const sharing = document.querySelector('[data-act=server].sharing')
   $('#nav').innerHTML =
     '<div class="caption">' +
     t('Thư viện', 'Library') +
@@ -137,10 +137,12 @@ function nav() {
     '<div class="caption">' +
     t('Tiện ích', 'Workspace') +
     '</div>' +
+    button('inbox', 'globe') +
     button('remote', 'cloud') +
     button('server', 'server') +
     button('tools', 'wrench')
-  if (sharing) $('[data-act=server]').replaceWith(sharing)
+  window.syncInboxNav?.()
+  window.syncServerNav?.()
 }
 $('#bottom').innerHTML = button('settings', 'settings-2')
 $('#header').innerHTML =
@@ -406,12 +408,15 @@ function form(title, body, label, submit) {
 function addDialog(j) {
   const modes = {
     auto: t('Tự nhận diện', 'Automatic'),
-    http: 'HTTP / FTP · ' + t('1 luồng', 'single'),
-    adaptive: 'HTTP × ' + data.prefs.connections + ' · ' + t('Thích ứng', 'Adaptive'),
-    multi: 'HTTP × ' + data.prefs.connections + ' · aria2',
-    torrent: 'BitTorrent',
-    metadata: 'Magnet → .torrent',
+    torrent: 'BitTorrent / Magnet',
     stream: 'HLS / DASH → MP4',
+    metadata: 'Magnet → .torrent',
+  }
+  const httpEngines = {
+    auto: t('Tự động', 'Automatic'),
+    http: t('1 luồng', 'Single connection'),
+    adaptive: t('Thích ứng', 'Adaptive') + ' × ' + data.prefs.connections,
+    multi: 'aria2 × ' + data.prefs.connections,
   }
   const num = (k, label) => field(k, label, j?.[k] || 0, 'number', 'min="0" max="4294967295"')
   form(
@@ -424,7 +429,10 @@ function addDialog(j) {
       esc(j?.source) +
       '</textarea></label>' +
       (!j
-        ? '<div id="torrentList" class="chips" hidden></div>' +
+        ? '<div id="batchBox" class="batch-box" hidden><div class="inline"><label class="option"><input type="checkbox" id="batchToggle" checked> ' +
+          t('Mở rộng mẫu dải', 'Expand range pattern') +
+          '</label><span class="spacer"></span><strong id="batchCount"></strong></div><pre id="batchPreview"></pre></div>' +
+          '<div id="torrentList" class="chips" hidden></div>' +
           '<label for="mode">' +
           t('Giao thức', 'Protocol') +
           '</label><div class="inline">' +
@@ -471,15 +479,38 @@ function addDialog(j) {
         .split(/\r?\n/)
         .map((x) => x.trim())
         .filter(Boolean)
+      let isJson = false
       if (/^[\[{]/.test(raw)) {
-        const items = JSON.parse(raw)
-        links = [items].flat().map((x) => (typeof x === 'string' ? x : x.uri || x.url))
+        try {
+          const items = JSON.parse(raw)
+          if (items && typeof items === 'object') {
+            isJson = true
+            links = [items].flat().map((x) => (typeof x === 'string' ? x : x.uri || x.url))
+          }
+        } catch {}
+      }
+      if (!j && !isJson && $('#batchToggle')?.checked && Batch.previewBatch(raw).hasPattern) {
+        try {
+          links = Batch.expandBatchLines(raw)
+        } catch (err) {
+          if (err?.code === 'limit') {
+            throw t(
+              'Số liên kết mở rộng vượt tối đa 10.000',
+              'Expanded links exceed the 10,000 maximum',
+            )
+          }
+          if (err?.code === 'step') {
+            throw t('Bước nhảy trong mẫu không hợp lệ', 'Invalid step in batch pattern')
+          }
+          throw err
+        }
       }
       if (!links.length || links.some((x) => !x) || ((j || val('name')) && links.length > 1))
         throw t(
           'Kiểm tra liên kết hoặc bỏ tên tệp khi tải nhiều mục',
           'Check URLs or clear filename for multiple links',
         )
+      const selectedMode = j ? j.mode : val('mode') === 'auto' ? val('httpEngine') : val('mode')
       const jobs = links.map((source) => ({
         ...j,
         source,
@@ -487,7 +518,7 @@ function addDialog(j) {
         category: val('cat'),
         queue: val('jobQueue'),
         priority: +val('priority'),
-        mode: j?.mode || val('mode'),
+        mode: selectedMode,
         dir: j?.dir || val('dir'),
         limit: val('limit') ? +val('limit') : data.prefs.limit,
         upload: +val('upload'),
@@ -529,7 +560,16 @@ function addDialog(j) {
   )
   $('#modal details summary').insertAdjacentHTML(
     'afterend',
-    '<label>' +
+    (!j
+      ? '<label>' +
+        t('Engine HTTP', 'HTTP engine') +
+        '<select id="httpEngine">' +
+        Object.entries(httpEngines)
+          .map(([k, v]) => '<option value="' + k + '">' + v + '</option>')
+          .join('') +
+        '</select></label>'
+      : '') +
+      '<label>' +
       t('Proxy HTTP · phân cách bằng dấu ;', 'HTTP proxies · separate with ;') +
       '<select id="proxyMode"><option value="always">' +
       t('Luôn dùng proxy đã nhập', 'Always use specified proxy') +
@@ -544,12 +584,23 @@ function addDialog(j) {
   if (!j) {
     const urls = $('#urls'),
       mode = $('#mode'),
+      httpEngine = $('#httpEngine'),
       chips = $('#torrentList'),
+      batchBox = $('#batchBox'),
+      batchToggle = $('#batchToggle'),
+      batchCount = $('#batchCount'),
+      batchPreview = $('#batchPreview'),
       picked = new Set()
     let autoTorrent = false
-    mode.value = data.prefs.mode
+    const syncEngineState = () => {
+      httpEngine.disabled = mode.value !== 'auto'
+    }
+    mode.value = modes[data.prefs.mode] ? data.prefs.mode : 'auto'
+    httpEngine.value = httpEngines[data.prefs.mode] ? data.prefs.mode : 'auto'
+    syncEngineState()
     mode.onchange = () => {
       autoTorrent = false
+      syncEngineState()
     }
     const isTorrentFile = (s) => picked.has(s) || /\.torrent(?:$|[?#])/i.test(s)
     const isTorrentOrMagnet = (s) =>
@@ -564,7 +615,34 @@ function addDialog(j) {
         return part
       }
     }
+    const syncBatch = () => {
+      const info = Batch.previewBatch(urls.value)
+      batchBox.hidden = !info.hasPattern
+      if (!info.hasPattern) return
+      if (!batchToggle.checked) {
+        batchCount.className = 'muted'
+        batchCount.textContent = t('Đã tắt mở rộng', 'Expansion off')
+        batchPreview.hidden = true
+        return
+      }
+      if (info.error === 'step') {
+        batchCount.className = 'error'
+        batchCount.textContent = t('Bước nhảy phải ≥ 1', 'Step must be ≥ 1')
+        batchPreview.hidden = true
+        return
+      }
+      const over = info.error === 'limit'
+      batchCount.className = over ? 'error' : ''
+      batchCount.textContent = over
+        ? t('Vượt tối đa 10.000 liên kết', 'Exceeds 10,000 links limit') +
+          (Number.isFinite(info.total) ? ' (' + info.total.toLocaleString() + ')' : '')
+        : info.total + ' ' + t('liên kết sẽ được thêm', 'links will be added')
+      const sampleLines = info.tail.length ? [...info.head, '…', ...info.tail] : info.head
+      batchPreview.textContent = sampleLines.join('\n')
+      batchPreview.hidden = !sampleLines.length
+    }
     const syncUrls = () => {
+      syncBatch()
       const lines = urls.value.split(/\r?\n/)
       const items = []
       lines.forEach((raw, idx) => {
@@ -597,12 +675,15 @@ function addDialog(j) {
       if (allTorrent && mode.value === 'auto') {
         mode.value = 'torrent'
         autoTorrent = true
+        syncEngineState()
       } else if (!allTorrent && autoTorrent && mode.value === 'torrent') {
-        mode.value = data.prefs.mode
+        mode.value = 'auto'
         autoTorrent = false
+        syncEngineState()
       }
     }
     urls.addEventListener('input', syncUrls)
+    batchToggle.addEventListener('change', syncBatch)
     urls._addTorrents = (paths) => {
       const existing = new Set(
         urls.value
@@ -692,6 +773,9 @@ document.addEventListener('click', async (e) => {
       case 'tools':
         showTools()
         break
+      case 'inbox':
+        await window.showInbox()
+        break
       case 'remote':
         await window.showRemote()
         break
@@ -771,7 +855,7 @@ refresh()
     $('#name').value = job.name
     $('#dir').value = job.dir || data.dir
     $('#headers').value = headers
-    if (headers) $('#mode').value = 'http'
+    if (headers && $('#httpEngine')) $('#httpEngine').value = 'http'
     $('#proxy').value = job.proxy
     if (headers || job.proxy) $('#modal details').open = true
   })

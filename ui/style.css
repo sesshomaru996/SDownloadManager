@@ -600,6 +600,9 @@ dt {
   }
 }
 @media (max-height: 640px) {
+  aside {
+    padding-block: 14px 10px;
+  }
   .caption {
     margin-top: 8px;
   }
@@ -607,8 +610,13 @@ dt {
     padding-bottom: 8px;
   }
   aside button {
-    min-height: 36px;
-    padding-block: 5px;
+    min-height: 33px;
+    padding-block: 4px;
+    margin: 1px 0;
+  }
+  #bottom {
+    margin-top: 8px;
+    padding-top: 6px;
   }
   .metric {
     padding-block: 10px;
@@ -698,4 +706,45 @@ dt {
 .siteRule label:nth-child(4) { grid-column: 1 / 4 }
 .siteRule button { align-self: end; margin-bottom: 4px }
 .siteRule button:hover { color: var(--danger) }
-button.sharing[data-count]::after { content: attr(data-count) }
+aside button[data-count]::after {
+  content: attr(data-count);
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.batch-box {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.batch-box .option {
+  margin: 0;
+  min-height: 26px;
+}
+.batch-box strong {
+  font-size: 12.5px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.batch-box strong.error {
+  color: var(--danger);
+}
+.batch-box strong.muted {
+  color: var(--muted);
+  font-weight: 500;
+}
+.batch-box pre {
+  margin: 6px 0 0;
+  max-height: 132px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}

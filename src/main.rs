@@ -179,7 +179,6 @@ fn main() {
             tools::pick,
             tools::open_extension,
             tools::tool,
-            tools::inspect,
             server::server,
             remote::remote_action,
             remote::create_remote,
