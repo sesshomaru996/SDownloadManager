@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 tauri = {version="2",features=["config-toml"]}
 tray-icon={version="0.27",default-features=false}
 winreg="0.56"

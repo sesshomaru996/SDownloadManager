@@ -16,8 +16,9 @@ function desktopExtras(p, toggle) {
   function category(c = { name: '', extensions: [], dir: '' }) {
     const row = document.createElement('fieldset')
     row.innerHTML = `<label>${t('Tên', 'Name')}<input value="${esc(c.name)}"></label>
+      <label>${t('Thư mục', 'Folder')}<input value="${esc(c.dir)}"></label>
       <label>${t('Đuôi tệp', 'Extensions')}<input value="${esc(c.extensions.join(', '))}"></label>
-      <label>${t('Thư mục', 'Folder')}<input value="${esc(c.dir)}"></label>${remove}`
+      <button type="button" class="icon" aria-label="${t('Xóa nhóm', 'Remove category')}">${icon('trash-2')}</button>`
     row.querySelector('button').onclick = () => row.remove()
     $('#groups').append(row)
   }
@@ -67,7 +68,7 @@ function desktopExtras(p, toggle) {
         extract_passwords: [...($('#clearPasswords').checked ? [] : p.extract_passwords || []),
           ...$('#extractPasswords').value.split('\n').filter(Boolean)],
         categories: Array.from($('#groups').children, row => {
-          const [name, types, dir] = Array.from(row.querySelectorAll('input'), el => el.value.trim())
+          const [name, dir, types] = Array.from(row.querySelectorAll('input'), el => el.value.trim())
           const extensions = types.split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean)
           if (!name || !extensions.length || !dir) throw Error(t('Thiếu thông tin nhóm', 'Incomplete category'))
           return { name, extensions, dir }

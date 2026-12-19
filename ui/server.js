@@ -82,6 +82,19 @@ window.showServer = async function () {
           <div data-inbox aria-live="polite"></div>
           <div class="end"><button type="button" data-op="stop" style="color:var(--danger)">${t('Dừng chia sẻ', 'Stop sharing')}</button></div>`
         body.querySelector('input').value = s.url
+        if (s.lan) {
+          const link = body.querySelector('label')
+          invoke('share_qr', { url: s.url }).then(xml => {
+            const svg = new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement
+            if (svg.localName !== 'svg') throw Error(t('Mã QR không hợp lệ', 'Invalid QR code'))
+            svg.setAttribute('role', 'img')
+            svg.setAttribute('aria-label', t('Quét để mở liên kết LAN', 'Scan to open LAN link'))
+            svg.classList.add('share-qr')
+            link.after(svg)
+          }).catch(e => {
+            if (link.isConnected) notice.textContent = String(e)
+          })
+        }
         renderFiles(s.files)
       }
       if (JSON.stringify(s.pending) !== JSON.stringify(session?.pending)) {

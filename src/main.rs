@@ -271,6 +271,7 @@ fn main() {
             tools::open_extension,
             tools::tool,
             server::server,
+            server::share_qr,
             remote::remote_action,
             remote::create_remote,
             cli::startup

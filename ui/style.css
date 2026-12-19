@@ -681,6 +681,37 @@ dt {
 .panels h3:not(:first-child) { margin-top: 16px }
 .panels .grid label { margin-top: 7px }
 .panels p { font-size: 13px; margin: 8px 0 14px }
+svg.share-qr {
+  display: block;
+  width: 200px;
+  max-width: 100%;
+  height: auto;
+  margin: 12px auto;
+  stroke: none;
+}
+#groups fieldset {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 12px 46px 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#groups label { margin: 0; min-width: 0 }
+#groups label:last-of-type { grid-column: 1 / -1 }
+#groups button.icon {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--danger);
+}
 .option {
   display: flex;
   align-items: center;

@@ -217,7 +217,12 @@ async function settings() {
     },
     true,
   )
-  $('#openExtension').onclick = () => invoke('open_extension').catch(toast)
+  $('#openExtension').onclick = () => invoke('open_extension')
+    .then(() => toast(t(
+      'brave://extensions hoặc chrome://extensions → Developer mode → Load unpacked → chọn thư mục vừa mở.',
+      'brave://extensions or chrome://extensions → Developer mode → Load unpacked → select the folder just opened.',
+    )))
+    .catch(toast)
   function addRule(rule = {}) {
     const row = document.createElement('div')
     row.className = 'siteRule'

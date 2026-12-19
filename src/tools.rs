@@ -78,16 +78,39 @@ fn magnet(mut data: &[u8]) -> Option<String> {
     }
     None
 }
+fn export_extension(dir: &std::path::Path) -> io::Result<()> {
+    let files: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/extension.rs"));
+    fs::create_dir_all(dir)?;
+    for &(name, bytes) in files {
+        let path = dir.join(name);
+        if fs::read(&path).as_deref().ok() != Some(bytes) {
+            fs::write(path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn exports_extension_runtime_files() {
+    let dir = std::env::temp_dir().join(format!("extension-{}", getrandom::u64().unwrap()));
+    export_extension(&dir).unwrap();
+    fs::write(dir.join("background.js"), "old").unwrap();
+    export_extension(&dir).unwrap();
+    for name in ["manifest.json", "background.js", "capture.js", "popup.html", "icon.png"] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), fs::read(PathBuf::from("extension").join(name)).unwrap());
+    }
+    assert!(!dir.join("README.md").exists());
+    assert!(!dir.join("capture.test.cjs").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[tauri::command]
 pub fn open_extension() -> Answer<()> {
     let exe = std::env::current_exe().map_err(err)?;
     let mut dir = exe.with_file_name("extension");
     if !dir.join("manifest.json").is_file() {
-        // Cargo builds run under target/{debug,release}.
-        dir = exe.with_file_name("../../extension");
-        if !dir.join("manifest.json").is_file() {
-            return Err("Missing extension/manifest.json".into());
-        }
+        dir = data_root().map_err(err)?.join("extension");
+        export_extension(&dir).map_err(err)?;
     }
     std::process::Command::new("explorer.exe")
         .arg(dir)

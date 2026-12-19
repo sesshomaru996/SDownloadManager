@@ -15,6 +15,19 @@ use std::{
 
 static SERVER: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 
+#[tauri::command]
+pub fn share_qr(url: String) -> Answer<String> {
+    let code = qrcode::QrCode::new(url.as_bytes()).map_err(err)?;
+    Ok(code.render::<qrcode::render::svg::Color>().build())
+}
+
+#[test]
+fn renders_share_link_as_svg() {
+    let svg = share_qr("http://192.168.1.2:4567/abc/".into()).unwrap();
+    assert!(svg.contains("<svg ") && svg.contains("<path "));
+    assert!(share_qr("x".repeat(5000)).is_err());
+}
+
 struct Session {
     url: String,
     prefix: String,
