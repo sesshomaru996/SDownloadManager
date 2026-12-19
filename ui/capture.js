@@ -68,7 +68,10 @@ async function init() {
   if (info.private) {
     for (const option of $('mode').options) option.disabled = ['multi', 'stream', 'torrent'].includes(option.value)
   }
-  for (const queue of info.queues) $('queue').add(new Option(queue, queue))
+  for (const queue of new Set(info.queues)) {
+    // The default queue is already the first entry; blank names would render as empty rows.
+    if (queue.trim() && queue !== $('queue').options[0].textContent) $('queue').add(new Option(queue, queue))
+  }
   showDestination(info)
   displaySize(info.size, true)
   $('resume').textContent = checking

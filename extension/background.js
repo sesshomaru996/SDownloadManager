@@ -15,6 +15,17 @@ api.runtime.onInstalled.addListener(async () => {
   if (!(await api.storage.local.get('rules')).rules) await api.storage.local.set({ rules: defaults })
 })
 
+// Hide the browser's download bubble while a capture is being decided. Restored shortly after,
+// unless the browser keeps the download (bypass or app unreachable), so normal downloads stay visible.
+function hideDownloadUi() {
+  const ui = api.downloads?.setUiOptions
+  if (!ui) return () => {}
+  Promise.resolve(ui.call(api.downloads, { enabled: false })).catch(() => {})
+  return (captured) => {
+    setTimeout(() => Promise.resolve(ui.call(api.downloads, { enabled: true })).catch(() => {}), captured ? 1500 : 0)
+  }
+}
+
 async function forward(info, item) {
   let text = '!'
   try {
@@ -24,16 +35,18 @@ async function forward(info, item) {
     if (item) {
       if (!matchesDownload(item, { ...rules, types: [] })) return
       const key = 'bypass:' + webURL(url).href
-      const session = await api.storage.session.get(null)
-      if (session.suspendedUntil > Date.now() || session[key] > Date.now()) return
-      const expired = Object.keys(session).filter((k) => k.startsWith('bypass:') && session[k] <= Date.now())
-      if (expired.length) await api.storage.session.remove(expired)
-      // Hold the browser copy while the app decides, so it does not race ahead.
+      // Hold the browser copy and hide its download UI right away, before any other await,
+      // so the browser never shows a second download next to the app's confirmation window.
+      const quiet = hideDownloadUi()
       const held = await Promise.resolve()
         .then(() => api.downloads.pause(item.id))
         .then(() => true, () => false)
       let handled = false
       try {
+        const session = await api.storage.session.get(null)
+        if (session.suspendedUntil > Date.now() || session[key] > Date.now()) return
+        const expired = Object.keys(session).filter((k) => k.startsWith('bypass:') && session[k] <= Date.now())
+        if (expired.length) await api.storage.session.remove(expired)
         const prefs = rules.endpoint === 'native' ? await request('native') : {}
         const types = prefs.types ? prefs.types.toLowerCase().split(/[,\s]+/).filter(Boolean) : rules.types
         const min_size = Math.max(rules.min_size || 0, prefs.min_size || 0)
@@ -48,6 +61,7 @@ async function forward(info, item) {
         handled = true
       } finally {
         if (held && !handled) await api.downloads.resume(item.id).catch(() => {})
+        quiet(handled)
       }
     } else {
       await request(rules.endpoint, url, { stream: info.stream, stream_video_id: info.stream_video_id,

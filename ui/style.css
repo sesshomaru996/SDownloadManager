@@ -771,3 +771,10 @@ button.primary.danger {
   border-color: var(--danger);
   color: #fff;
 }
+
+/* Native dropdown lists ignore the page theme unless options carry their own colors. */
+select option,
+select optgroup {
+  background-color: var(--card);
+  color: var(--text);
+}

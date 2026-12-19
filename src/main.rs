@@ -236,6 +236,7 @@ fn main() {
             organize::init(&q);
             desktop::setup(app)?;
             clipboard::watch(root.clone(), q.clone());
+            native::auto_register(&root);
             native::watch(app.handle().clone(), root, q.clone());
             schedule(q, app.handle().clone());
             Ok(())

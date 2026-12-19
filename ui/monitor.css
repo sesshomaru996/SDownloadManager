@@ -223,3 +223,20 @@
 }
 .blockRow progress { display: block; height: 6px; margin-top: 5px; width: 100%; }
 .blockRow > * { min-width: 0; overflow-wrap: anywhere; }
+
+/* Checksum row: keep the field, Save button and result on the same baseline. */
+#properties > .inline {
+  align-items: flex-end;
+}
+#properties > .inline > label {
+  flex: 1;
+  margin: 0;
+}
+#properties > .inline > button {
+  min-height: 40px;
+}
+#properties > .inline > output {
+  min-width: 1.5em;
+  line-height: 40px;
+  text-align: center;
+}

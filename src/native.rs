@@ -11,6 +11,11 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const HOST: &str = "app.fluxdown.desktop";
 const REGISTRY: &str = r"Software\Google\Chrome\NativeMessagingHosts\app.fluxdown.desktop";
+// Edge and Brave read their own keys; the same extension ID and manifest work for all three.
+const OTHER_REGISTRIES: [&str; 2] = [
+    r"Software\Microsoft\Edge\NativeMessagingHosts\app.fluxdown.desktop",
+    r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\app.fluxdown.desktop",
+];
 const ORIGIN: &str = "chrome-extension://cddendeohfpeakiapfahpcchkfddppjd/";
 
 #[derive(Deserialize, Serialize)]
@@ -120,6 +125,39 @@ fn registration() -> Answer<Option<PathBuf>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(err(e)),
     }
+}
+
+fn register_all(path: &Path) -> Answer<()> {
+    let registry = RegKey::predef(HKEY_CURRENT_USER);
+    let value = path.to_str().ok_or("Invalid manifest path")?;
+    for key in std::iter::once(REGISTRY).chain(OTHER_REGISTRIES) {
+        registry
+            .create_subkey(key)
+            .map_err(err)?
+            .0
+            .set_value("", &value)
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Register the native host for the current user on startup, so nothing has to be done by hand.
+/// An existing registration that points at a live manifest from another install is left alone.
+pub fn auto_register(root: &Path) {
+    let path = root.join("chrome-host.json");
+    let result = (|| -> Answer<()> {
+        let current = registration()?;
+        let foreign = current.as_ref().is_some_and(|p| p != &path && p.exists());
+        if foreign {
+            return Ok(());
+        }
+        let wanted = manifest()?;
+        if fs::read(&path).ok().as_deref() != Some(wanted.as_slice()) {
+            replace(&path, &wanted)?;
+        }
+        register_all(&path)
+    })();
+    let _ = result;
 }
 
 fn manifest() -> Answer<Vec<u8>> {
@@ -680,17 +718,15 @@ pub fn native_bridge(
                 return Err("Another Chrome host owns this registration".into());
             }
             replace(&path, &manifest()?)?;
-            registry
-                .create_subkey(REGISTRY)
-                .map_err(err)?
-                .0
-                .set_value("", &path.to_str().ok_or("Invalid manifest path")?)
-                .map_err(err)?;
+            register_all(&path)?;
             None
         }
         "uninstall" => {
             if current.as_ref() == Some(&path) {
                 registry.delete_subkey(REGISTRY).map_err(err)?;
+                for key in OTHER_REGISTRIES {
+                    let _ = registry.delete_subkey(key);
+                }
                 if path.exists() {
                     fs::remove_file(&path).map_err(err)?;
                 }

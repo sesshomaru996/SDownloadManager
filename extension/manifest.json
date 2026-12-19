@@ -10,7 +10,7 @@
     "service_worker": "background.js",
     "scripts": ["capture.js", "background.js"]
   },
-  "permissions": ["activeTab", "scripting", "clipboardWrite", "storage", "contextMenus", "nativeMessaging", "downloads", "cookies"],
+  "permissions": ["activeTab", "scripting", "clipboardWrite", "storage", "contextMenus", "nativeMessaging", "downloads", "downloads.ui", "cookies"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "browser_specific_settings": {
     "gecko": {
