@@ -18,11 +18,17 @@ api.runtime.onInstalled.addListener(async () => {
 // Hide the browser's download bubble while a capture is being decided. Restored shortly after,
 // unless the browser keeps the download (bypass or app unreachable), so normal downloads stay visible.
 function hideDownloadUi() {
-  const ui = api.downloads?.setUiOptions
-  if (!ui) return () => {}
-  Promise.resolve(ui.call(api.downloads, { enabled: false })).catch(() => {})
+  const set = (enabled) => {
+    try {
+      return Promise.resolve(api.downloads.setUiOptions({ enabled })).catch(() => {})
+    } catch {
+      return Promise.resolve()
+    }
+  }
+  if (typeof api.downloads?.setUiOptions !== 'function') return () => {}
+  set(false)
   return (captured) => {
-    setTimeout(() => Promise.resolve(ui.call(api.downloads, { enabled: true })).catch(() => {}), captured ? 1500 : 0)
+    setTimeout(() => set(true), captured ? 1500 : 0)
   }
 }
 
