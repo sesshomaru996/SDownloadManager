@@ -16,7 +16,8 @@ function fluxDownVariants(text, base) {
     tracks.set(url.href, { url, audio, label, playlist })
   }
   if (text.trimStart().startsWith('#EXTM3U')) {
-    let stream
+    let stream, videoIndex = 0, audioIndex = 0
+    const groups = new Map()
     for (const line of text.split(/\r?\n/).map((s) => s.trim())) {
       if (line.startsWith('#EXT-X-KEY:') || line.startsWith('#EXT-X-SESSION-KEY:')) {
         if (!line.includes('METHOD=NONE')) return null
@@ -26,12 +27,30 @@ function fluxDownVariants(text, base) {
         for (const [, key, quoted, bare] of line.matchAll(/(?:[:,])([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g))
           attrs[key] = quoted ?? bare
         if (line.startsWith('#EXT-X-STREAM-INF:')) stream = attrs
-        else if (attrs.TYPE === 'AUDIO') add(attrs.URI, true, attrs.NAME || attrs.LANGUAGE, 0, true)
+        else if (attrs.TYPE === 'AUDIO' && attrs.URI) {
+          if (!groups.has(attrs['GROUP-ID']) || attrs.DEFAULT === 'YES') groups.set(attrs['GROUP-ID'], audioIndex)
+          audioIndex++
+          add(attrs.URI, true, attrs.NAME || attrs.LANGUAGE, 0, true)
+        }
       } else if (stream && line && !line.startsWith('#')) {
         const height = stream.RESOLUTION?.split('x')[1]
         const audio = !height && /^(?:mp4a|opus|ac-3|ec-3)/i.test(stream.CODECS || '') && !stream.CODECS.includes(',')
         add(line, audio, height ? height + 'p' : stream.NAME, stream.BANDWIDTH, true)
+        if (!audio) {
+          const track = tracks.get(fluxDownMediaURL(line, base)?.href)
+          if (track && stream.AUDIO) {
+            track.stream_video_id = videoIndex
+            track.group = stream.AUDIO
+          }
+          videoIndex++
+        }
         stream = null
+      }
+    }
+    for (const track of tracks.values()) {
+      if (track.group) {
+        track.url = base
+        track.stream_audio_id = groups.get(track.group)
       }
     }
   } else {
@@ -39,29 +58,30 @@ function fluxDownVariants(text, base) {
     const xml = new DOMParser().parseFromString(text, 'application/xml')
     if (xml.documentElement.localName !== 'MPD') throw Error()
     if (xml.getElementsByTagNameNS('*', 'ContentProtection').length) return null
-    // Only independent files have a usable URL. Leave SegmentTemplate/List playback to FFmpeg.
+    // FFmpeg indexes streams by media type, not by the MPD's arbitrary @id.
     const representations = xml.getElementsByTagNameNS('*', 'Representation')
     if (representations.length > 512) throw Error()
-    representations: for (const rep of representations) {
-      const parent = rep.parentElement
-      const attr = (key) => rep.getAttribute(key) || parent.getAttribute(key)
+    const indices = { video: 0, audio: 0 }
+    let bestAudio
+    for (const rep of representations) {
+      const attr = (key) => rep.getAttribute(key) || rep.parentElement.getAttribute(key)
       const kind = (attr('contentType') || attr('mimeType') || '').split('/')[0]
       if (kind !== 'video' && kind !== 'audio') continue
-      const parts = []
-      for (let node = rep; node; node = node.parentElement) {
-        const children = Array.from(node.children)
-        if (children.some((e) => ['SegmentTemplate', 'SegmentList'].includes(e.localName))) continue representations
-        const part = children.find((e) => e.localName === 'BaseURL')?.textContent.trim()
-        if (node === rep && !part) continue representations
-        if (part) parts.unshift(part)
-      }
-      let path = base
-      for (const part of parts) {
-        path = fluxDownMediaURL(part, path)
-        if (!path) continue representations
-      }
-      if (!path.pathname.endsWith('/'))
-        add(path.href, kind === 'audio', attr('height') ? attr('height') + 'p' : attr('lang'), attr('bandwidth'))
+      const audio = kind === 'audio'
+      const index = indices[kind]++
+      const width = attr('width'), height = attr('height')
+      const resolution = width && height ? width + '×' + height : height && height + 'p'
+      const bandwidth = Number(attr('bandwidth')) || 0
+      const codec = attr('codecs')
+      const label = [resolution || attr('lang'), bandwidth && Math.round(bandwidth / 1000) + ' kb/s', codec]
+        .filter(Boolean).join(' · ')
+      const track = { url: base, audio, label, playlist: true, bandwidth, codec, resolution }
+      track[audio ? 'stream_audio_id' : 'stream_video_id'] = index
+      if (audio && (!bestAudio || bandwidth > bestAudio.bandwidth)) bestAudio = track
+      tracks.set(kind + index, track)
+    }
+    for (const track of tracks.values()) {
+      if (!track.audio && bestAudio) track.stream_audio_id = bestAudio.stream_audio_id
     }
   }
   return [...tracks.values()]
@@ -69,7 +89,7 @@ function fluxDownVariants(text, base) {
 
 async function fluxDownManifest(url) {
   const response = await fetch(url, {
-    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000),
+    credentials: 'include', redirect: 'error', referrerPolicy: 'strict-origin-when-cross-origin', signal: AbortSignal.timeout(6000),
   })
   if (!response.ok || !response.body) throw Error()
   const reader = response.body.getReader()
@@ -184,7 +204,7 @@ async function fluxDownPanel() {
     inspect.disabled = false
     send.disabled = !sources.length
     status.textContent = sources.length
-      ? t('Chỉ gửi URL, không gửi cookie.', 'Only the URL is sent, not cookies.')
+      ? t('Chế độ native gửi cả cookie và trang giới thiệu.', 'Native mode also sends cookies and referrer.')
       : t('Không thấy nguồn công khai. Thử phát rồi mở lại.', 'No public source. Play media and reopen.')
   }
   source.onchange = reset
@@ -207,7 +227,7 @@ async function fluxDownPanel() {
         quality.add(new Option([track.audio ? audio : video, track.label || track.url.pathname.split('/').pop()].join(' · ')))
       qualityLabel.hidden = !tracks.length
       status.textContent = tracks.length
-        ? t('Các luồng riêng tải từng tệp. Chọn Tự động để giữ cả hình và tiếng.', 'Separate tracks download individually. Choose Automatic for video with audio.')
+        ? t('Chọn video để ghép tiếng nếu có hoặc chỉ tải âm thanh.', 'Choose video with available audio or download audio only.')
         : t('Không có luồng riêng. Dùng nguồn gốc.', 'No standalone tracks. Using original source.')
     } catch {
       if (selected !== sources[source.selectedIndex]) return
@@ -223,7 +243,8 @@ async function fluxDownPanel() {
     send.disabled = true
     status.textContent = t('Đang gửi…', 'Sending…')
     try {
-      const reply = await api.runtime.sendMessage({ op: 'media', url: track.url.href, stream: track.playlist })
+      const reply = await api.runtime.sendMessage({ op: 'media', url: track.url.href, stream: track.playlist,
+        stream_video_id: track.stream_video_id, stream_audio_id: track.stream_audio_id })
       if (!reply?.ok) throw Error()
       status.textContent = t('Đã gửi. Hãy duyệt trong S Download Manager.', 'Sent. Review in S Download Manager.')
     } catch {

@@ -41,6 +41,8 @@ pub struct Job {
     pub token: String,
     pub proxy_mode: String,
     pub private_headers: bool,
+    pub stream_video_id: Option<u16>,
+    pub stream_audio_id: Option<u16>,
     pub id: u64,
     pub source: String,
     pub name: String,
@@ -708,8 +710,8 @@ impl Queue {
             .into();
         }
         crate::credentials::apply(&mut j);
-        if j.private_headers && j.mode != "http" {
-            return Err("Custom headers: HTTP only".into());
+        if j.private_headers && !matches!(j.mode.as_str(), "http" | "stream") {
+            return Err("Custom headers: HTTP or stream only".into());
         }
         if j.name.trim().is_empty() {
             j.name = name;

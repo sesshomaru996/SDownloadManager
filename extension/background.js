@@ -50,7 +50,8 @@ async function forward(info, item) {
         if (held && !handled) await api.downloads.resume(item.id).catch(() => {})
       }
     } else {
-      await request(rules.endpoint, url, { stream: info.stream, pageUrl: info.frameUrl || info.pageUrl })
+      await request(rules.endpoint, url, { stream: info.stream, stream_video_id: info.stream_video_id,
+        stream_audio_id: info.stream_audio_id, pageUrl: info.frameUrl || info.pageUrl })
     }
     text = 'OK'
   } catch {
@@ -63,7 +64,8 @@ async function forward(info, item) {
 
 api.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.op !== 'media' || sender.id !== api.runtime.id || !sender.tab) return
-  forward({ linkUrl: message.url, stream: message.stream, pageUrl: sender.url || sender.tab.url })
+  forward({ linkUrl: message.url, stream: message.stream, stream_video_id: message.stream_video_id,
+    stream_audio_id: message.stream_audio_id, pageUrl: sender.url || sender.tab.url })
     .then((ok) => reply({ ok }), () => reply({ ok: false }))
   return true
 })
