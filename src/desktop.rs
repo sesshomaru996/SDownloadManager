@@ -332,6 +332,12 @@ unsafe extern "system" fn balloon_click(
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
+pub fn popup(id: u64) {
+    if let Some(app) = APP.get() && !is_silent() {
+        crate::toast::enqueue(app, id);
+    }
+}
+
 pub fn completed(name: &str) {
     let Some(app) = APP.get() else { return };
     let path = app

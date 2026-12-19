@@ -4,6 +4,28 @@ use std::{
     net::TcpListener,
     thread,
 };
+#[test]
+fn toast_stack_and_actions() {
+    assert_eq!(toast::position(1920, 1040, 1., 0), (1548., 908.));
+    assert_eq!(toast::position(2880, 1560, 1.5, 3), (1548., 524.));
+    for action in ["open", "folder", "close"] {
+        assert!(toast::allowed("done", action));
+    }
+    assert!(toast::allowed("error", "retry"));
+    assert!(!toast::allowed("error", "open"));
+    assert!(!toast::allowed("done", "retry"));
+    assert!(!toast::allowed("done", "delete"));
+}
+
+#[test]
+fn toast_defaults_for_legacy_preferences() {
+    assert!(Preferences::default().toast_popup);
+    let old: Preferences = serde_json::from_str(r#"{"silent":true}"#).unwrap();
+    assert!(old.toast_popup && old.silent);
+    let off: Preferences = serde_json::from_str(r#"{"toast_popup":false}"#).unwrap();
+    assert!(!off.toast_popup);
+}
+
 fn setup() -> Shared {
     let dir = std::env::temp_dir().join(format!("fluxdown-test-{}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();

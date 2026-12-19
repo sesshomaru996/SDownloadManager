@@ -243,6 +243,7 @@ pub struct Preferences {
     pub clipboard_watch: bool,
     pub silent: bool,
     pub notify_errors: bool,
+    pub toast_popup: bool,
     pub auto_extract: bool,
     pub extract_delete: bool,
     #[serde(deserialize_with = "crate::credentials::passwords")]
@@ -276,6 +277,7 @@ impl Default for Preferences {
             clipboard_watch: false,
             silent: false,
             notify_errors: true,
+            toast_popup: true,
             auto_extract: false,
             extract_delete: false,
             extract_passwords: vec![],
@@ -1287,12 +1289,18 @@ pub fn schedule(q: Shared, app: tauri::AppHandle) {
                 let completed = result.is_ok();
                 let mut s = state.lock().unwrap();
                 let Queue { jobs, prefs, .. } = &mut *s;
+                let mut popup = false;
                 if let Some(j) = jobs.iter_mut().find(|j| j.id == job.id) {
                     j.elapsed_ms = job
                         .elapsed_ms
                         .saturating_add(start.elapsed().as_millis() as u64);
                     j.finish(result, prefs, now_ms());
-                    crate::post::after_complete(&state, j, prefs);
+                    popup = prefs.toast_popup
+                        && (completed || (j.status == "error" && prefs.notify_errors));
+                    // after_complete also sends the legacy error balloon.
+                    if completed || !popup {
+                        crate::post::after_complete(&state, j, prefs);
+                    }
                 }
                 if let Err(e) = s.save() {
                     s.warning = e
@@ -1304,7 +1312,11 @@ pub fn schedule(q: Shared, app: tauri::AppHandle) {
                         s.shutdown_at = now_ms() + 60_000;
                     }
                     drop(s);
-                    crate::desktop::completed(&job.name);
+                    if popup {
+                        crate::desktop::popup(job.id);
+                    } else {
+                        crate::desktop::completed(&job.name);
+                    }
                     if shutdown {
                         crate::desktop::show_countdown();
                     }
@@ -1312,6 +1324,9 @@ pub fn schedule(q: Shared, app: tauri::AppHandle) {
                     {
                         state.lock().unwrap().warning = e;
                     }
+                } else if popup {
+                    drop(s);
+                    crate::desktop::popup(job.id);
                 }
             });
         }

@@ -11,6 +11,7 @@ mod queue;
 mod remote;
 mod server;
 mod tools;
+mod toast;
 mod aria;
 mod transfer;
 use queue::*;
@@ -240,6 +241,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            toast::toast_info,
+            toast::toast_action,
             aria::torrent_files,
             aria::torrent_select,
             snapshot,

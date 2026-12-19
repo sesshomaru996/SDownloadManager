@@ -8,6 +8,7 @@ function desktopExtras(p, toggle) {
     clipboard_watch: t('Bắt liên kết từ clipboard', 'Watch clipboard for links'),
     silent: t('Yên lặng · tự nhận tải, không thông báo', 'Silent · accept downloads without notifications'),
     notify_errors: t('Thông báo lỗi tải', 'Notify on download errors'),
+    toast_popup: t('Hiện cửa sổ thông báo khi tải xong/lỗi', 'Show popup on completion or error'),
     auto_extract: t('Tự giải nén', 'Extract archives automatically'),
     extract_delete: t('Xóa bản gốc sau khi giải nén thành công', 'Delete archive after successful extraction'),
   }

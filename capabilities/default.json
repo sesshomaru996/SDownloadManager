@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Main and capture windows may listen for queue events.",
-  "windows": ["main", "capture-*"],
+  "windows": ["main", "capture-*", "toast-*"],
   "permissions": ["core:default"]
 }
