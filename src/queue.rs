@@ -238,6 +238,15 @@ fn local_time() -> (u16, u16) {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub checksums: BTreeMap<String, crate::post::Checksum>,
+    pub clipboard_watch: bool,
+    pub silent: bool,
+    pub notify_errors: bool,
+    pub auto_extract: bool,
+    pub extract_delete: bool,
+    #[serde(deserialize_with = "crate::credentials::passwords")]
+    pub extract_passwords: Vec<String>,
+    pub categories: Vec<crate::organize::Category>,
     pub connections: u8,
     pub resume: bool,
     pub paused: bool,
@@ -262,6 +271,14 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            checksums: BTreeMap::new(),
+            clipboard_watch: false,
+            silent: false,
+            notify_errors: true,
+            auto_extract: false,
+            extract_delete: false,
+            extract_passwords: vec![],
+            categories: crate::organize::defaults(),
             connections: 8,
             resume: false,
             paused: false,
@@ -690,6 +707,7 @@ impl Queue {
             }
             .into();
         }
+        crate::credentials::apply(&mut j);
         if j.private_headers && j.mode != "http" {
             return Err("Custom headers: HTTP only".into());
         }
@@ -939,6 +957,7 @@ impl Queue {
             ("finish", "running") if j.mode == "stream" => j.status = "finishing".into(),
             ("pause", "finishing") => j.status = "stopping".into(),
             ("resume", "paused" | "error") => {
+                crate::credentials::apply(j);
                 if j.private_headers && j.headers.is_empty() {
                     return Err("Nhập lại HTTP headers / Re-enter HTTP headers".into());
                 }
@@ -1242,6 +1261,7 @@ pub fn schedule(q: Shared) {
                         .elapsed_ms
                         .saturating_add(start.elapsed().as_millis() as u64);
                     j.finish(result, prefs, now_ms());
+                    crate::post::after_complete(&state, j, prefs);
                 }
                 if let Err(e) = s.save() {
                     s.warning = e

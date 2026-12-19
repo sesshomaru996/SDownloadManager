@@ -1,4 +1,4 @@
-use crate::queue::{Answer, err};
+use crate::queue::{Answer, Shared, err};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -38,7 +38,7 @@ const NAME: &str = "FluxDown"; // Keep existing startup registrations.
 static APP: OnceLock<AppHandle> = OnceLock::new();
 // tray-icon owns thread-affine Windows handles. Keep it on the event loop.
 thread_local! {
-    static TRAY: OnceCell<(TrayIcon, MenuItem, MenuItem, u128)> = const { OnceCell::new() };
+    static TRAY: OnceCell<(TrayIcon, MenuItem, MenuItem, MenuItem, u128)> = const { OnceCell::new() };
 }
 
 fn startup_command(exe: &Path) -> String {
@@ -112,10 +112,11 @@ pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Se
     drop(current);
     app.run_on_main_thread(move || {
         TRAY.with(|tray| {
-            if let Some((_, open, quit, _)) = tray.get() {
+            if let Some((_, open, quit, silent, _)) = tray.get() {
                 let (a, b) = labels(next.english);
                 open.set_text(a);
                 quit.set_text(b);
+                silent.set_text(silent_label(next.english));
             }
         })
     })
@@ -131,6 +132,14 @@ fn show(app: &AppHandle) {
     }
 }
 
+fn silent_label(english: bool) -> &'static str {
+    if english {
+        "Toggle silent mode"
+    } else {
+        "Bật/tắt yên lặng"
+    }
+}
+
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let path = crate::queue::data_root()?.join("desktop.json");
     let settings: Settings = fs::read(path)
@@ -141,6 +150,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (a, b) = labels(settings.english);
     let open = MenuItem::with_id("tray-open", a, true, None);
     let quit = MenuItem::with_id("tray-quit", b, true, None);
+    let silent = MenuItem::with_id("tray-silent", silent_label(settings.english), true, None);
     let image = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Missing S Download Manager icon"))?;
@@ -153,10 +163,21 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .with_tooltip("S Download Manager")
         .with_icon(icon)
         .with_menu_on_left_click(false)
-        .with_menu(Box::new(Menu::with_items(&[&open, &quit])?))
+        .with_menu(Box::new(Menu::with_items(&[&open, &silent, &quit])?))
         .build()?;
+    unsafe {
+        if windows_sys::Win32::UI::Shell::SetWindowSubclass(
+            tray.window_handle(),
+            Some(balloon_click),
+            1,
+            0,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
     TRAY.with(|slot| {
-        slot.get_or_init(|| (tray, open, quit, guid));
+        slot.get_or_init(|| (tray, open, quit, silent, guid));
     });
     let handle = app.handle().clone();
     let _ = APP.set(handle.clone());
@@ -174,6 +195,16 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }));
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "tray-open" => show(app),
+        "tray-silent" => {
+            let q = app.state::<Shared>();
+            let mut s = q.lock().unwrap();
+            if let Err(e) = s.change(|s| {
+                s.prefs.silent = !s.prefs.silent;
+                Ok(())
+            }) {
+                s.warning = e
+            }
+        }
         "tray-quit" => app.exit(0),
         _ => (),
     });
@@ -259,11 +290,82 @@ pub fn open_download(path: &Path) -> Answer<()> {
     Ok(())
 }
 
+static TARGET: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn fullscreen() -> bool {
+    use windows_sys::Win32::UI::Shell::*;
+    let mut state = 0;
+    unsafe {
+        SHQueryUserNotificationState(&mut state) >= 0
+            && matches!(
+                state,
+                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+            )
+    }
+}
+pub fn is_silent() -> bool {
+    fullscreen()
+        || APP
+            .get()
+            .is_some_and(|app| app.state::<Shared>().lock().unwrap().prefs.silent)
+}
+
+unsafe extern "system" fn balloon_click(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    use windows_sys::Win32::UI::Shell::*;
+    // tray-icon 0.27 sends shell callbacks to WM_USER_TRAYICON (6002).
+    if msg == 6002
+        && l as u32 & 0xffff == NIN_BALLOONUSERCLICK
+        && let Some(path) = TARGET.lock().unwrap().take()
+    {
+        let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
+            .arg("/select,")
+            .arg(path)
+            .spawn();
+    }
+    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+}
+
 pub fn completed(name: &str) {
-    notify(name, false)
+    let Some(app) = APP.get() else { return };
+    let path = app
+        .state::<Shared>()
+        .lock()
+        .unwrap()
+        .jobs
+        .iter()
+        .filter(|j| j.status == "done" && j.name == name)
+        .max_by_key(|j| j.finished_at)
+        .map(|j| j.dir.join(name));
+    balloon(name, false, path)
+}
+pub fn failed(name: &str) {
+    let english = APP
+        .get()
+        .is_some_and(|app| app.state::<Mutex<Settings>>().lock().unwrap().english);
+    notify(
+        &format!(
+            "{}: {name}",
+            if english {
+                "Download failed"
+            } else {
+                "Tải thất bại"
+            }
+        ),
+        true,
+    )
 }
 
 pub fn notify(name: &str, capture: bool) {
+    balloon(name, capture, None)
+}
+fn balloon(name: &str, capture: bool, path: Option<std::path::PathBuf>) {
     let Some(app) = APP.get() else { return };
     let settings = *app.state::<Mutex<Settings>>().lock().unwrap();
     if !capture && !settings.notify {
@@ -271,8 +373,11 @@ pub fn notify(name: &str, capture: bool) {
     }
     let body = wide(name);
     let _ = app.run_on_main_thread(move || {
+        if is_silent() {
+            return;
+        }
         TRAY.with(|slot| {
-            if let Some((tray, _, _, guid)) = slot.get() {
+            if let Some((tray, _, _, _, guid)) = slot.get() {
                 let info = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                     hWnd: tray.window_handle(),
@@ -291,7 +396,9 @@ pub fn notify(name: &str, capture: bool) {
                 };
                 // The tray and null-terminated message buffers outlive this synchronous call.
                 unsafe {
-                    Shell_NotifyIconW(NIM_MODIFY, &info);
+                    if Shell_NotifyIconW(NIM_MODIFY, &info) != 0 {
+                        *TARGET.lock().unwrap() = path;
+                    }
                 }
             }
         })
