@@ -6,6 +6,8 @@ const manifest = JSON.parse(read('manifest.json'))
 const id = require('node:crypto').createHash('sha256').update(Buffer.from(manifest.key, 'base64'))
   .digest('hex').slice(0, 32).replace(/./g, n => String.fromCharCode(97 + parseInt(n, 16)))
 assert.ok(read('../src/native.rs').includes('chrome-extension://' + id + '/'))
+assert.equal(manifest.background.service_worker, 'background.js')
+assert.equal(manifest.background.scripts, undefined)
 assert.ok(manifest.permissions.includes('downloads'))
 assert.ok(manifest.permissions.includes('cookies'))
 
@@ -70,7 +72,7 @@ const ctx = {
     return { status }
   },
 }
-vm.runInNewContext(manifest.background.scripts.map(read).join('\n'), ctx)
+vm.runInNewContext(JSON.parse(read('manifest.firefox.json')).background.scripts.map(read).join('\n'), ctx)
 async function test() {
   const defaults = await ctx.savedRules()
   assert.equal(defaults.auto, true)
