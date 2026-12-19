@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "S Download Manager Link Collector",
+  "version": "0.4.0",
+  "description": "Scan links, send media from the context menu or forward matching downloads to a local S Download Manager session for approval.",
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "S Download Manager"
+  },
+  "background": {
+    "scripts": [
+      "capture.js",
+      "background.js"
+    ]
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardWrite",
+    "storage",
+    "contextMenus",
+    "nativeMessaging",
+    "downloads",
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "collector@fluxdown.app",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}

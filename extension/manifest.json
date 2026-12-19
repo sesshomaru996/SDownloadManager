@@ -4,19 +4,29 @@
   "version": "0.4.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApFNAiajaKHq64gl0jkXdOsc4XweHGwYVIA74k7eTioerL2FH8e+D4m/op5wYVq5cMVWguCXpBsbSJvaLQdmE1e78wqlFLi/LlDCg9sxiX+RP42I1AngD57JSBIXEFC0D5ZfN46ZoKe2+o9ofvUPSa7vh9FrjOvtaCmna+4JtEWtb3aPspVYmd/JHx2uPZYIPBn7aB5M0Xortpu6n2UnzvekVO52TC5/FcFOT5LFxIz+07HVU0PDMiLDEHRa5wJetHjy/jrHJy6ipz9WmMNvlUITPSA8Ryrex1nhuGjqgOAWh6DlVRuNEebO6iJNgN4cGSyS76YOY/nIh8IZDhQawvQIDAQAB",
   "description": "Scan links, send media from the context menu or forward matching downloads to a local S Download Manager session for approval.",
-  "icons": { "128": "icon.png" },
-  "action": { "default_popup": "popup.html", "default_title": "S Download Manager" },
-  "background": {
-    "service_worker": "background.js",
-    "scripts": ["capture.js", "background.js"]
+  "icons": {
+    "128": "icon.png"
   },
-  "permissions": ["activeTab", "scripting", "clipboardWrite", "storage", "contextMenus", "nativeMessaging", "downloads", "downloads.ui", "cookies"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "collector@fluxdown.app",
-      "strict_min_version": "140.0",
-      "data_collection_permissions": { "required": ["none"] }
-    }
-  }
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "S Download Manager"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardWrite",
+    "storage",
+    "contextMenus",
+    "nativeMessaging",
+    "downloads",
+    "downloads.ui",
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

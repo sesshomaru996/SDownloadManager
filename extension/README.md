@@ -2,7 +2,7 @@
 
 Ở chế độ Chrome Native, danh sách đuôi tại **Cài đặt → Kết nối** trong ứng dụng được ưu tiên nếu không trống. Ngưỡng kích thước áp dụng là mức cao hơn giữa ứng dụng và tiện ích.
 
-Chrome / Edge: mở chrome://extensions hoặc edge://extensions, bật **Developer mode** → **Load unpacked** → chọn thư mục này. Firefox 140+: about:debugging#/runtime/this-firefox → **Load Temporary Add-on** → chọn manifest.json. Firefox gỡ tiện ích tạm khi khởi động lại.
+Chrome / Edge: mở chrome://extensions hoặc edge://extensions, bật **Developer mode** → **Load unpacked** → chọn thư mục này. Firefox 140+: about:debugging#/runtime/this-firefox → **Load Temporary Add-on** → chọn manifest.firefox.json. Firefox gỡ tiện ích tạm khi khởi động lại.
 
 ## Kết nối và bắt link
 
