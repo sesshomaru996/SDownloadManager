@@ -6,49 +6,6 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-#[tauri::command]
-pub async fn inspect(op: String, input: String, pattern: String) -> Answer<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if op == "regex" {
-            let re = regex::Regex::new(&pattern).map_err(err)?;
-            return Ok(re
-                .find_iter(&input)
-                .take(1000)
-                .map(|m| format!("{}: {}", m.start(), m.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n"));
-        }
-        let url = url::Url::parse(&pattern).map_err(err)?;
-        if op != "probe" || !matches!(url.scheme(), "http" | "https") {
-            return Err("HTTP(S) only".into());
-        }
-        let mut results = vec![];
-        for proxy in input.lines().map(str::trim).filter(|s| !s.is_empty()) {
-            let p = if proxy.contains("://") {
-                proxy.to_string()
-            } else {
-                format!("http://{proxy}")
-            };
-            let started = std::time::Instant::now();
-            let status = ureq::Proxy::new(&p).and_then(|v| {
-                let a: ureq::Agent = ureq::Agent::config_builder()
-                    .proxy(Some(v))
-                    .timeout_global(Some(std::time::Duration::from_secs(5)))
-                    .build()
-                    .into();
-                a.head(url.as_str()).call().map(|r| r.status())
-            });
-            results.push(format!(
-                "{proxy}: {} ({} ms)",
-                status.map(|s| s.to_string()).unwrap_or_else(err),
-                started.elapsed().as_millis()
-            ))
-        }
-        Ok(results.join("\n"))
-    })
-    .await
-    .map_err(err)?
-}
 fn bstr(out: &mut Vec<u8>, s: &[u8]) {
     out.extend(format!("{}:", s.len()).as_bytes());
     out.extend(s)
