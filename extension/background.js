@@ -147,9 +147,13 @@ function detectedMedia({ url, responseHeaders = [], statusCode }) {
 }
 
 async function forwardVideo(message, sender) {
-  const page = webURL(sender.url || sender.tab.url)
+  const tabPage = webURL(sender.url || sender.tab.url)
+  const claimed = webURL(message.pageUrl)
+  // The content script may point at the video's own page, but only on the same site.
+  const page = claimed && tabPage && claimed.hostname === tabPage.hostname ? claimed : tabPage
   if (!page) return false
   const special = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|facebook\.com|instagram\.com|tiktok\.com|twitch\.tv|dailymotion\.com|x\.com|twitter\.com|bilibili\.com)$/i
+  if (special.test(page.hostname) && page.pathname === '/') return false
   const target = special.test(page.hostname) ? page : webURL(message.src) || page
   const payload = await nativeMessage(target, { pageUrl: page.href })
   payload.site_video = true

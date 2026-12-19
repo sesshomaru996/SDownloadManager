@@ -9,6 +9,23 @@
   }
 
   const api = globalThis.browser || chrome
+  const VIDEO_PATH = /\/(watch|shorts|live|embed|clip|reel|reels|video|videos|v|status|p|tv)\b|^\/[\w-]{11}$|\/\d{6,}/i
+
+  // Hover previews and feeds play videos on pages that are not the video's own page (YouTube home,
+  // search, a channel). Use the video's own link when the page is not one.
+  function videoPageUrl(video) {
+    if (VIDEO_PATH.test(location.pathname + location.search) && location.pathname !== '/') return location.href
+    let node = video
+    for (let i = 0; node && i < 10; i++, node = node.parentElement) {
+      for (const a of node.querySelectorAll?.('a[href]') || []) {
+        try {
+          const u = new URL(a.href, location.href)
+          if (u.origin === location.origin && VIDEO_PATH.test(u.pathname + u.search) && u.pathname !== '/') return u.href
+        } catch {}
+      }
+    }
+    return ''
+  }
   const vi = api.i18n.getUILanguage().startsWith('vi')
   const label = vi ? '⬇ Tải video' : '⬇ Download video'
   const items = new Map()
@@ -25,11 +42,14 @@
       if (!event.isTrusted) return
       button.disabled = true
       try {
-        const result = await api.runtime.sendMessage({ op: 'video', pageUrl: location.href, title: document.title, src: video.currentSrc })
+        const own = videoPageUrl(video)
+        if (!own && !/^https?:/.test(video.currentSrc)) throw Error('no-link')
+        const result = await api.runtime.sendMessage({ op: 'video', pageUrl: own || location.href, title: document.title, src: video.currentSrc })
         if (!result?.ok) throw Error()
         button.textContent = '✓'
-      } catch {
-        button.textContent = vi ? 'Không kết nối được' : 'Cannot connect'
+      } catch (e) {
+        button.textContent = e.message === 'no-link' ? (vi ? 'Mở video rồi bấm lại' : 'Open the video, then retry')
+          : vi ? 'Không kết nối được' : 'Cannot connect'
       }
       setTimeout(() => { button.textContent = label; button.disabled = false }, 2000)
     }
