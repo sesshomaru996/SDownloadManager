@@ -20,7 +20,7 @@ document.documentElement.classList.toggle('dark', localStorage.theme === 'dark')
 let data = { jobs: [], dir: '', parallel: 3, prefs: { connections: 8, mode: 'auto', limit: 0 } },
   filter = 'all',
   speeds = [],
-  last = '',
+  pendingRefresh = false,
   busy = false
 const modal = $('#modal'),
   statuses = {
@@ -228,29 +228,69 @@ function row(j) {
     '</div></div>'
   )
 }
+let rows = new Map()
 function render() {
   if (dragged) return
+  const queue = selectedQueue()
+  const matchesQueue = j => queue === null || j.queue === queue
   $('[data-act=pauseAll]').disabled = !data.jobs.some(
-    (j) => inQueue(j) && ['queued', 'running'].includes(j.status),
+    (j) => matchesQueue(j) && ['queued', 'running'].includes(j.status),
   )
   $('[data-act=resumeAll]').disabled = !data.jobs.some(
-    (j) => inQueue(j) && ['paused', 'error'].includes(j.status),
+    (j) => matchesQueue(j) && ['paused', 'error'].includes(j.status),
   )
   const term = $('#search').value.toLowerCase(),
     cat = $('#category').value
   const jobs = data.jobs.filter(
     (j) =>
       (filter === 'all' || j.status === filter) &&
-      inQueue(j) &&
+      matchesQueue(j) &&
       (!cat || cat === j.category) &&
-      [j.name, j.source, j.category].join(' ').toLowerCase().includes(term),
+      (!term || [j.name, j.source, j.category].join(' ').toLowerCase().includes(term)),
   )
   $('h1').textContent = filter === 'all' ? t('Tải xuống', 'Downloads') : statuses[filter]
   const list = $('#list'),
     focus = document.activeElement
-  const html = jobs.length
-    ? ordered(jobs).map(row).join('')
-    : '<div class="empty"><div class="art">' +
+  if (jobs.length) {
+    const next = new Map()
+    const sorted = ordered(jobs)
+    if (!rows.size) {
+      list.innerHTML = sorted.map(row).join('')
+      let node = list.firstElementChild
+      for (const job of sorted) {
+        next.set(job.id, { job, node })
+        node = node.nextElementSibling
+      }
+    } else {
+      const visible = new Set(sorted.map(j => j.id))
+      for (const [id, entry] of rows) if (!visible.has(id)) entry.node.remove()
+      let cursor = list.firstElementChild
+      const template = document.createElement('template')
+      for (const job of sorted) {
+        const old = rows.get(job.id)
+        let node = old?.node
+        // Unchanged jobs retain their object identity across deltas.
+        if (old?.job !== job || job.retry_at) {
+          template.innerHTML = row(job)
+          node = template.content.firstElementChild
+          if (old) {
+            if (cursor === old.node) cursor = node
+            old.node.replaceWith(node)
+          }
+        }
+        if (node !== cursor) list.insertBefore(node, cursor)
+        cursor = node.nextElementSibling
+        next.set(job.id, { job, node })
+      }
+    }
+    rows = next
+    if (!focus.isConnected && focus.dataset.act)
+      list.querySelector('[data-act="' + focus.dataset.act + '"][data-id="' + focus.dataset.id + '"]')
+        ?.focus({ preventScroll: true })
+    return
+  }
+  rows.clear()
+  const html = '<div class="empty"><div class="art">' +
       icon(data.jobs.length ? 'search' : 'arrow-down-to-line') +
       '</div><h2>' +
       (data.jobs.length
@@ -266,14 +306,7 @@ function render() {
       '</p>' +
       button('add', 'plus', undefined, 'primary') +
       '</div>'
-  if (list.innerHTML !== html) {
-    const focused = list.contains(focus)
-    list.innerHTML = html
-    if (focused)
-      list
-        .querySelector('[data-act="' + focus.dataset.act + '"][data-id="' + focus.dataset.id + '"]')
-        ?.focus({ preventScroll: true })
-  }
+  if (list.innerHTML !== html) list.innerHTML = html
 }
 function update() {
   if (data.warning) toast(data.warning)
@@ -334,29 +367,39 @@ function update() {
   render()
 }
 async function refresh() {
-  if (busy) return
+  if (document.hidden) return
+  if (busy) {
+    pendingRefresh = true
+    return
+  }
   busy = true
   try {
-    const state = await invoke('snapshot'),
-      raw = JSON.stringify(state)
-    if (last !== raw) {
-      last = raw
-      data = state
+    const delta = await invoke('snapshot_since', { revision: data.revision || 0 })
+    if (document.hidden) return
+    if (delta.full || delta.revision !== data.revision) {
+      data = mergeQueue(data, delta)
       update()
-    } else if (state.jobs.some((j) => j.retry_at > Date.now())) render()
-    const power = $('#power')
-    if (state.shutdown_at) {
-      $('#powerText').textContent = t('Tất cả đã xong. Windows sẽ tắt sau ', 'All jobs complete. Windows will shut down in ') + Math.max(0, Math.ceil((state.shutdown_at - Date.now()) / 1000)) + ' s'
-      $('#cancelPower').textContent = t('Hủy tắt máy', 'Cancel shutdown')
-      if (!power.open) power.showModal()
-    } else if (power.open) power.close()
-    sample()
-    monitor()
+      sample()
+      monitor()
+    }
+    updatePower()
   } catch (e) {
     toast(e)
   } finally {
     busy = false
+    if (pendingRefresh) {
+      pendingRefresh = false
+      await refresh()
+    }
   }
+}
+function updatePower() {
+  const power = $('#power')
+  if (data.shutdown_at) {
+    $('#powerText').textContent = t('Tất cả đã xong. Windows sẽ tắt sau ', 'All jobs complete. Windows will shut down in ') + Math.max(0, Math.ceil((data.shutdown_at - Date.now()) / 1000)) + ' s'
+    $('#cancelPower').textContent = t('Hủy tắt máy', 'Cancel shutdown')
+    if (!power.open) power.showModal()
+  } else if (power.open) power.close()
 }
 function field(id, label, value = '', type = 'text', attrs = '') {
   return (
@@ -843,4 +886,25 @@ $('#power').oncancel = $('#cancelPower').onclick = async e => {
     $('#powerText').textContent = String(error)
   }
 }
-setInterval(refresh, 700)
+// If the event channel is unavailable, fall back to the old 700 ms cadence so progress never freezes.
+let pollMs = 5000
+let pollTimer = setInterval(refresh, pollMs)
+function pollEvery(ms) {
+  if (ms === pollMs) return
+  pollMs = ms
+  clearInterval(pollTimer)
+  pollTimer = setInterval(refresh, pollMs)
+}
+const listening = window.__TAURI__.event?.listen('queue-changed', ({ payload }) => {
+  if (payload > (data.revision || 0)) refresh()
+})
+if (listening) listening.then(refresh, () => pollEvery(700))
+else pollEvery(700)
+document.addEventListener('visibilitychange', refresh)
+setInterval(() => {
+  if (document.hidden) return
+  if (data.shutdown_at) updatePower()
+  if (data.jobs.some(j => j.retry_at && j.status === 'queued')) render()
+  sample()
+  monitor()
+}, 1000)

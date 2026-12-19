@@ -3,6 +3,7 @@ mod cli;
 mod clipboard;
 mod credentials;
 mod desktop;
+mod events;
 mod native;
 mod organize;
 mod post;
@@ -219,6 +220,11 @@ fn main() {
                 std::process::exit(0)
             }
             app.manage(lock);
+            app.add_capability(r#"{
+                "identifier":"queue-events",
+                "windows":["main"],
+                "permissions":["core:event:allow-listen","core:event:allow-unlisten"]
+            }"#)?;
             credentials::init(root.join("credentials.bin"));
             let s = Queue::load(root.join("queue.json"), app.path().download_dir()?)
                 .map_err(std::io::Error::other)?;
@@ -229,11 +235,12 @@ fn main() {
             desktop::setup(app)?;
             clipboard::watch(root.clone(), q.clone());
             native::watch(app.handle().clone(), root, q.clone());
-            schedule(q);
+            schedule(q, app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            events::snapshot_since,
             add_checked,
             export_list,
             import_list,

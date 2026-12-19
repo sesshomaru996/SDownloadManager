@@ -14,7 +14,7 @@ pub type Answer<T> = Result<T, String>;
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Block {
     pub start: u64,
@@ -23,7 +23,7 @@ pub struct Block {
     pub written: u64,
     pub stage: String,
 }
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Job {
     pub overwrite: bool,
@@ -395,6 +395,8 @@ pub struct Traffic {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Queue {
+    #[serde(skip)]
+    pub changes: Arc<Mutex<crate::events::Changes>>,
     #[serde(default)]
     pub traffic: BTreeMap<u32, Traffic>,
     pub jobs: Vec<Job>,
@@ -486,6 +488,7 @@ impl Queue {
                 warning: String::new(),
                 http_ready: None,
                 shutdown_at: 0,
+                changes: Default::default(),
             }
         };
         q.path = path;
@@ -560,7 +563,9 @@ impl Queue {
     pub fn save(&self) -> Answer<()> {
         let tmp = self.path.with_extension("tmp");
         fs::write(&tmp, serde_json::to_vec(self).map_err(err)?).map_err(err)?;
-        fs::rename(tmp, &self.path).map_err(err)
+        fs::rename(tmp, &self.path).map_err(err)?;
+        self.changes.lock().unwrap().observe(self);
+        Ok(())
     }
     pub fn change(&mut self, f: impl FnOnce(&mut Self) -> Answer<()>) -> Answer<()> {
         let before = self.clone();
@@ -1208,10 +1213,11 @@ pub(crate) fn run_job(state: &Shared, job: &Job) -> Result<(), crate::transfer::
     }
     Ok(())
 }
-pub fn schedule(q: Shared) {
+pub fn schedule(q: Shared, app: tauri::AppHandle) {
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_millis(180));
+            crate::events::notify(&app, &q);
             let job = {
                 let mut state = q.lock().unwrap();
                 if state.shutdown_at != 0 {
