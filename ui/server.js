@@ -82,7 +82,7 @@ window.showServer = async function () {
         <button data-op="pick">${t('Chọn tệp', 'Choose files')}</button>
         <button data-op="clear">${t('Bỏ chọn', 'Clear')}</button>
         <pre data-files style="max-height:130px;overflow:auto;padding:12px;background:var(--bg);font:inherit;border-radius:9px;margin:12px 0"></pre>
-        <label><input type="checkbox"> ${t('Cho phép thiết bị khác trong mạng LAN', 'Allow other devices on the LAN')}</label>
+        <label class="option"><input type="checkbox"> ${t('Cho phép thiết bị khác trong mạng LAN', 'Allow other devices on the LAN')}</label>
         <p style="color:var(--muted)">${t('Mặc định chỉ máy này truy cập được. HTTP không mã hóa. Chỉ dùng mạng tin cậy: ai có liên kết đều có thể tải tệp và gửi yêu cầu.', 'Local access only by default. HTTP is unencrypted. Use trusted networks only: anyone with the link can download files and send requests.')}</p>
         <div class="end"><button class="primary" data-op="start">${t('Bắt đầu chia sẻ', 'Start sharing')}</button></div>`
       renderFiles(files)

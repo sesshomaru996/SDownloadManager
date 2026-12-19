@@ -167,10 +167,7 @@ window.showRemote = function () {
         <label><span></span><input name="address" required spellcheck="false"></label>
         <label>${t('Cổng', 'Port')}<input name="port" type="number" min="1" max="65535" required></label>
       </div>
-      <div id="remote-key">
-        <label>${t('Tệp xác minh máy chủ', 'Host verification file')}<input name="known_hosts" readonly placeholder="known_hosts"></label>
-        <button type="button">${t('Chọn tệp', 'Choose file')}</button>
-      </div>
+      <label id="remote-key">${t('Tệp xác minh máy chủ', 'Host verification file')}<span class="inline"><input name="known_hosts" readonly placeholder="known_hosts"><button type="button">${t('Chọn tệp', 'Choose file')}</button></span></label>
       <div class="grid">
         <label>${t('Tài khoản', 'Username')}<input name="user" required autocomplete="username" spellcheck="false"></label>
         <label>${t('Mật khẩu', 'Password')}<input name="password" type="password" required autocomplete="new-password"></label>

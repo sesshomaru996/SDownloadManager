@@ -30,6 +30,9 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   height: 100vh;
@@ -401,6 +404,7 @@ dialog {
   border-radius: 18px;
   width: min(620px, 94vw);
   max-height: 91vh;
+  overflow: auto;
   padding: 24px;
   box-shadow: 0 20px 90px #00162335;
 }
@@ -423,6 +427,90 @@ textarea {
   background: var(--bg);
   font-weight: 400;
   margin-top: 4px;
+}
+label > .inline {
+  margin-top: 4px;
+}
+.inline > button {
+  flex-shrink: 0;
+}
+dialog .inline > input:not([type='checkbox']),
+dialog .inline > select {
+  flex: 1;
+  width: auto;
+  margin-top: 0;
+  min-height: 40px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  max-height: 96px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 5px 3px 10px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip svg {
+  width: 14px;
+  height: 14px;
+}
+.chip button {
+  min-height: 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  flex-shrink: 0;
+}
+.chip button:hover:not(:disabled) {
+  background: var(--card);
+  color: var(--danger);
+}
+#power p {
+  margin-bottom: 14px;
+}
+#parameters > button {
+  margin-top: 8px;
+}
+#paths:not(:empty) {
+  max-height: 130px;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: 9px;
+}
+#remote-browser button {
+  flex-shrink: 0;
+}
+#remote-browser .rf-path {
+  min-width: 120px;
+}
+#remote-browser .rf-entry .rf-note {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 textarea {
   resize: vertical;
@@ -525,6 +613,23 @@ dt {
   .metric {
     padding-block: 10px;
   }
+  dialog {
+    max-height: 94vh;
+    padding: 16px 20px;
+  }
+  dialog .title {
+    margin-bottom: 10px;
+  }
+  dialog label {
+    margin-top: 9px;
+  }
+  dialog .end {
+    margin-top: 14px;
+  }
+  .preferences nav button {
+    min-height: 38px;
+    padding-block: 6px;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   button {
@@ -538,13 +643,14 @@ dt {
 }
 .preferences {
   display: grid;
-  grid-template-columns: 185px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   border-block: 1px solid var(--line);
   height: min(525px, 91vh - 166px);
 }
 .preferences nav {
   border-right: 1px solid var(--line);
   padding: 14px 12px 0 0;
+  overflow-y: auto;
 }
 .preferences nav button {
   width: 100%;

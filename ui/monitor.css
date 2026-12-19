@@ -40,6 +40,7 @@
 }
 .switcher {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -109,6 +110,7 @@
 #properties dl div {
   display: grid;
   grid-template-columns: 160px minmax(0, 1fr);
+  column-gap: 12px;
   padding: 7px 0;
   border-bottom: 1px solid var(--line);
 }
@@ -220,3 +222,4 @@
   font-size: 13px;
 }
 .blockRow progress { display: block; height: 6px; margin-top: 5px; width: 100%; }
+.blockRow > * { min-width: 0; overflow-wrap: anywhere; }
