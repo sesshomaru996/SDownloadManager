@@ -164,6 +164,10 @@ fn priorities_queue_caps_reordering_and_organization() {
     );
     assert_eq!(s.jobs[0].dir, s.dir.join("Archives"));
     assert_eq!(s.next, 5);
+    // Plain HTTP now always uses the built-in engine; force the external-engine budget path.
+    for job in &mut s.jobs {
+        job.mode = "multi".into();
+    }
     assert!(s.reorder(&[1, 1]).is_err());
     assert!(s.reorder(&[1, 3]).is_err());
     assert!(s.reorder(&[1, 4]).is_err());
@@ -768,4 +772,21 @@ fn overwrite_only_after_success() {
     worker.join().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "new");
     fs::remove_dir_all(dir).unwrap()
+}
+
+#[test]
+fn multi_http_folds_into_adaptive_engine() {
+    let q = setup();
+    let mut s = q.lock().unwrap();
+    let dir = s.dir.clone();
+    s.add_batch(vec![Job {
+        source: "https://example.org/x.zip".into(),
+        dir: dir.clone(),
+        mode: "multi".into(),
+        ..Default::default()
+    }])
+    .unwrap();
+    assert_eq!(s.jobs[0].mode, "http");
+    assert!(s.jobs[0].adaptive);
+    let _ = fs::remove_dir_all(dir);
 }

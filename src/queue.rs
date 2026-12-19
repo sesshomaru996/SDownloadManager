@@ -685,7 +685,9 @@ impl Queue {
             if let Some(s) = u.path_segments().and_then(|mut p| p.next_back()) {
                 name = s.into()
             }
-            j.adaptive = matches!(j.mode.as_str(), "auto" | "adaptive" | "");
+            // "multi" (aria2 segments) is folded into the built-in adaptive engine for plain HTTP(S):
+            // it supports private headers, block tables and live limits that aria2 segments did not.
+            j.adaptive = matches!(j.mode.as_str(), "auto" | "adaptive" | "") || (j.mode == "multi" && matches!(u.scheme(), "http" | "https"));
             j.mode = match u.scheme() {
                 "magnet" => {
                     name = u
@@ -700,8 +702,7 @@ impl Queue {
                     }
                 }
                 "ftp" | "ftps" => "ftp",
-                "http" | "https" if matches!(j.mode.as_str(), "http" | "adaptive") => "http",
-                "http" | "https" if j.mode == "multi" => "multi",
+                "http" | "https" if matches!(j.mode.as_str(), "http" | "adaptive" | "multi") => "http",
                 "http" | "https"
                     if j.mode == "stream" || path.ends_with(".m3u8") || path.ends_with(".mpd") =>
                 {

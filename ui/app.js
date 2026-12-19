@@ -459,7 +459,6 @@ function addDialog(j) {
     auto: t('Tự động', 'Automatic'),
     http: t('1 luồng', 'Single connection'),
     adaptive: t('Thích ứng', 'Adaptive') + ' × ' + data.prefs.connections,
-    multi: 'aria2 × ' + data.prefs.connections,
   }
   const num = (k, label) => field(k, label, j?.[k] || 0, 'number', 'min="0" max="4294967295"')
   form(

@@ -57,7 +57,6 @@ async function settings() {
             <option value="auto">${t('Tự nhận diện', 'Automatic')}</option>
             <option value="http">HTTP / FTP · ${t('1 luồng', 'single')}</option>
             <option value="adaptive">${t('HTTP đa luồng thích ứng', 'Adaptive HTTP')}</option>
-            <option value="multi">${t('HTTP phân đoạn', 'Segmented HTTP')} · aria2</option>
           </select></label>
           <div class="grid">
             ${number('connections', t('Tối đa kết nối / tệp', 'Max connections / file'), p.connections, 16, 1)}
