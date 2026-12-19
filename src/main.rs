@@ -129,8 +129,13 @@ fn main() {
     if native::run_host() {
         return;
     }
+    let capture = std::env::args_os().any(|a| a == "--capture");
+    let mut context = tauri::generate_context!();
+    if capture {
+        context.config_mut().app.windows[0].visible = false;
+    }
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let root = app.path().app_local_data_dir()?;
             fs::create_dir_all(&root)?;
             let lock = fs::File::options()
@@ -139,6 +144,9 @@ fn main() {
                 .truncate(false)
                 .open(root.join("queue.lock"))?;
             if lock.try_lock().is_err() {
+                if capture {
+                    std::process::exit(0);
+                }
                 rfd::MessageDialog::new()
                     .set_title("S Download Manager")
                     .set_description("S Download Manager is already running.")
@@ -151,6 +159,7 @@ fn main() {
             let q = Arc::new(Mutex::new(s));
             app.manage(q.clone());
             desktop::setup(app)?;
+            native::watch(app.handle().clone(), root, q.clone());
             schedule(q);
             Ok(())
         })
@@ -160,6 +169,8 @@ fn main() {
             reorder,
             desktop::desktop_settings,
             native::native_bridge,
+            native::capture_info,
+            native::probe,
             add,
             control,
             edit,
@@ -174,7 +185,7 @@ fn main() {
             remote::create_remote,
             cli::startup
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("S Download Manager")
 }
 

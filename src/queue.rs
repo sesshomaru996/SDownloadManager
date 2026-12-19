@@ -207,6 +207,8 @@ pub struct Preferences {
     pub global_limit: u32,
     pub queues: Vec<Lane>,
     pub organize: bool,
+    pub capture_min_size: u64,
+    pub capture_auto_start: bool,
     pub capture_types: String,
     pub open_types: String,
     pub auto_open: bool,
@@ -227,6 +229,8 @@ impl Default for Preferences {
             global_limit: 0,
             queues: vec![],
             organize: false,
+            capture_min_size: 0,
+            capture_auto_start: false,
             capture_types: String::new(),
             open_types: "pdf,mp3,mp4".into(),
             auto_open: false,
@@ -450,7 +454,7 @@ impl Queue {
             let count = jobs.len();
             for mut j in jobs {
                 j.source = decode(j.source.trim())?;
-                if !s.add(j)? {
+                if !s.add(j, None)? {
                     skipped += 1;
                 }
             }
@@ -461,7 +465,7 @@ impl Queue {
         })?;
         Ok(skipped)
     }
-    fn add(&mut self, mut j: Job) -> Answer<bool> {
+    pub(crate) fn add(&mut self, mut j: Job, paused: Option<bool>) -> Answer<bool> {
         j.validate_queue(&self.prefs)?;
         j.token = format!("{:016x}", getrandom::u64().map_err(err)?);
         j.private_headers = !j.headers.is_empty();
@@ -577,7 +581,7 @@ impl Queue {
         j.io_written = 0;
         j.offset = 0;
         self.next += 1;
-        j.status = if self.prefs.paused && j.mode != "upload" {
+        j.status = if paused.unwrap_or(self.prefs.paused) && j.mode != "upload" {
             "paused"
         } else {
             "queued"
@@ -724,7 +728,7 @@ impl Queue {
         Ok(())
     }
 }
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     let mut s = s
         .replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
         .trim_matches([' ', '.'])

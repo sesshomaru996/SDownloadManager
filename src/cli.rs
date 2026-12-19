@@ -13,8 +13,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Answer<Option<Job>> {
     while let Some(arg) = args.next() {
         let mut next = || args.next().ok_or_else(|| format!("Missing value: {arg}"));
         match arg.as_str() {
-            "curl" | "wget" | "aria2c" | "aria2" | "axel" | "-L" | "--location" | "-c"
-            | "--continue" => continue,
+            "--capture" | "curl" | "wget" | "aria2c" | "aria2" | "axel" | "-L" | "--location"
+            | "-c" | "--continue" => continue,
             "-o" | "-O" | "--output" | "--out" | "--output-document" => job.name = next()?,
             "-d" | "--dir" | "-P" | "--directory-prefix" => job.dir = next()?.into(),
             "-H" | "--header" => headers.push(next()?),

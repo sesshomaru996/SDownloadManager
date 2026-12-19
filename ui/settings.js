@@ -101,6 +101,8 @@ async function settings() {
         </section>
         <section id="integration" hidden>
           <h3>Google Chrome</h3>
+          ${number('capture_min_size', t('Kích thước tối thiểu (KB)', 'Minimum capture size (KB)'), p.capture_min_size, Number.MAX_SAFE_INTEGER)}
+          ${toggle('capture_auto_start', t('Luôn tải ngay, không hỏi lại', 'Always download without asking'))}
           ${field('capture_types', t('Đuôi tự bắt tải · ví dụ zip, rar, mp4', 'Capture extensions · e.g. zip, rar, mp4'), p.capture_types)}
           <p>${t('Bật bắt tải trong tiện ích Chrome ở chế độ Native. Để trống để dùng danh sách của tiện ích.', 'Enable automatic capture in Chrome Native mode. Leave blank to use the extension list.')}</p>
           <p>${t('Mở chrome://extensions, bật Chế độ dành cho nhà phát triển, chọn Tải tiện ích đã giải nén và chọn thư mục extension.', 'Open chrome://extensions, enable Developer mode, select Load unpacked and choose the extension folder.')}</p>
@@ -123,6 +125,8 @@ async function settings() {
       readRules(rules)
       const extensions = id => val(id).toLowerCase().split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean).join(',')
       const prefs = {
+        capture_min_size: +val('capture_min_size'),
+        capture_auto_start: $('#capture_auto_start').checked,
         capture_types: extensions('capture_types'),
         open_types: extensions('open_types'),
         auto_open: $('#auto_open').checked,

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>S Download Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="capture.css">
+  <script defer src="capture.js"></script>
+</head>
+<body>
+  <form>
+    <div class="content">
+      <div class="head">
+        <strong id="type" aria-hidden="true">↓</strong>
+        <div class="head-main">
+          <input id="name" required maxlength="255" autocomplete="off" aria-label="Tên tệp" data-en-aria="File name">
+          <div class="meta">
+            <span id="size">…</span>
+            <span class="sep" id="mimeSep" hidden>·</span>
+            <span id="mime" hidden></span>
+            <span class="sep">·</span>
+            <span class="resume-wrap"><span data-en="Resume support">Hỗ trợ tải tiếp</span>: <b id="resume">…</b></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="notice" role="status"></div>
+
+      <div class="info-box">
+        <div class="info-line">
+          <span class="key">URL</span>
+          <span id="url"></span>
+          <button type="button" id="copy" aria-label="Sao chép URL" title="Sao chép URL">
+            <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+            </svg>
+            <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          </button>
+        </div>
+        <div class="info-line" id="origin">
+          <span class="key" data-en="Source">Trang nguồn</span>
+          <span id="referrer"></span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <label for="dir"><span data-en="Save to">Thư mục lưu</span>
+          <input id="dir" list="folders" required>
+        </label>
+        <datalist id="folders"></datalist>
+        <button type="button" id="browse" data-en="Browse…">Chọn…</button>
+      </div>
+
+      <div class="grid-row">
+        <label for="mode"><span data-en="Mode">Chế độ</span>
+          <select id="mode">
+            <option value="auto" data-en="Automatic">Tự nhận diện</option>
+            <option value="adaptive">Adaptive</option>
+            <option value="http">HTTP</option>
+            <option value="multi">aria2</option>
+            <option value="stream">HLS / DASH → MP4</option>
+            <option value="torrent">BitTorrent</option>
+          </select>
+        </label>
+        <label for="queue"><span data-en="Queue">Hàng đợi</span>
+          <select id="queue">
+            <option value="" data-en="Default">Mặc định</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <footer>
+      <label class="option">
+        <input type="checkbox" id="auto">
+        <span data-en="Always download without asking">Không hỏi lại, luôn tải ngay</span>
+      </label>
+      <div class="btns">
+        <button value="reject" formnovalidate data-en="Cancel">Hủy</button>
+        <button value="bypass" formnovalidate data-en="Download in browser">Tải bằng trình duyệt</button>
+        <button value="later" data-en="Later">Tải sau</button>
+        <button class="primary" value="now" data-en="Download">Tải xuống</button>
+      </div>
+    </footer>
+  </form>
+</body>
+</html>
