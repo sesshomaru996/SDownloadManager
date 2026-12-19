@@ -275,8 +275,17 @@ fn main() {
             remote::create_remote,
             cli::startup
         ])
-        .run(context)
+        .build(context)
         .expect("S Download Manager")
+        .run(|app, event| {
+            // Closing the last capture popup must not quit the app while the main window lives on
+            // hidden in the tray. Closing the main window itself, or tray Quit, still exits.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event
+                && app.get_webview_window("main").is_some()
+            {
+                api.prevent_exit();
+            }
+        });
 }
 
 #[cfg(test)]

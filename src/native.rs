@@ -530,7 +530,8 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
             stamp = Some(modified);
             seen.retain(|id| {
                 if requests.iter().any(|r| r.id() == *id) {
-                    return true;
+                    // A popup the user closed must open again when the same link is sent again.
+                    return app.get_webview_window(&format!("capture-{id}")).is_some();
                 }
                 if let Some(w) = app.get_webview_window(&format!("capture-{id}")) {
                     let _ = w.destroy();
@@ -581,6 +582,14 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
                     .build()
                 {
                     Ok(w) => {
+                        // Closing the popup with the title-bar X counts as Cancel, so the link
+                        // does not linger in the inbox. After a decision the entry is gone already.
+                        let (root, q, url) = (root.clone(), q.clone(), r.url.clone());
+                        w.on_window_event(move |e| {
+                            if matches!(e, tauri::WindowEvent::Destroyed) {
+                                let _ = decide(&root, &q, "reject", &url, Options::default());
+                            }
+                        });
                         seen.insert(id);
                         count += 1;
                         let _ = w.set_focus();
