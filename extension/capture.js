@@ -52,9 +52,17 @@ function matchesDownload(item, rules) {
 }
 
 async function savedRules() {
-  const { rules } = await api.storage.session.get('rules')
-  return rules ?? (await api.storage.local.get('rules')).rules ?? defaults
+  const session = await api.storage.session.get('rules')
+  const rules = session.rules ?? (await api.storage.local.get('rules')).rules
+  if (!rules) return defaults
+  if (!session.rules && rules.endpoint === 'native') return rules
+  const migrated = { ...defaults, auto: rules.endpoint !== '', ...rules, endpoint: 'native' }
+  await api.storage.local.set({ rules: migrated })
+  if (session.rules) await api.storage.session.remove('rules')
+  return migrated
 }
+
+api.runtime.onInstalled?.addListener(savedRules)
 
 function decision(reply) {
   if (reply?.ok !== true) return 'error'
@@ -101,21 +109,8 @@ async function nativeMessage(target, { item, stream, pageUrl, stream_video_id, s
 async function request(endpoint, url, metadata = {}) {
   const target = webURL(url)
   if (url !== undefined && !target) throw Error('HTTP(S) only')
-  if (endpoint === 'native') {
-    const message = target ? await nativeMessage(target, metadata) : { ping: true }
-    const reply = await api.runtime.sendNativeMessage('app.fluxdown.desktop', message)
-    if (decision(reply) === 'error') throw Error('S Download Manager inbox')
-    return reply
-  }
-  if (metadata.stream && (metadata.stream_video_id != null || metadata.stream_audio_id != null || !/\.(m3u8|mpd)$/i.test(target?.pathname))) throw Error('Use native mode')
-  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-f0-9]{48}\/$/.test(endpoint) || !URL.canParse(endpoint))
-    throw Error('S Download Manager URL')
-  const options = { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5000) }
-  if (url !== undefined) {
-    options.method = 'POST'
-    options.body = new URLSearchParams({ url: target.href })
-  }
-  const r = await fetch(endpoint, options)
-  if (r.status !== (url === undefined ? 200 : 202)) throw Error('HTTP ' + r.status)
-  return { ok: true, bypass: false }
+  const message = target ? await nativeMessage(target, metadata) : { ping: true }
+  const reply = await api.runtime.sendNativeMessage('app.fluxdown.desktop', message)
+  if (decision(reply) === 'error') throw Error('S Download Manager inbox')
+  return reply
 }
