@@ -185,13 +185,268 @@ fn proxy_plan(j: &Job) -> Vec<&str> {
     }
     list
 }
-fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -> Transfer {
-    if !matches!(
-        url::Url::parse(url).map_err(err)?.scheme(),
-        "http" | "https"
-    ) {
-        return Err("HTTP(S) only".into());
+
+type Response = ureq::http::Response<ureq::Body>;
+fn header<'a>(res: &'a Response, name: &str) -> &'a str {
+    res.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+}
+fn validator(res: &Response) -> &str {
+    let tag = header(res, "etag");
+    if tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"') {
+        tag
+    } else {
+        header(res, "last-modified")
     }
+}
+fn get(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &str,
+    range: Option<(u64, u64, &str)>,
+) -> Result<(Response, url::Url), Failure> {
+    let mut current = url::Url::parse(url).map_err(err)?;
+    let mut credentials = true;
+    for _ in 0..=10 {
+        if !matches!(current.scheme(), "http" | "https") {
+            return Err("HTTP(S) only".into());
+        }
+        let mut req = agent
+            .get(current.as_str())
+            .header("Accept-Encoding", "identity");
+        for line in headers.lines().filter(|s| !s.trim().is_empty()) {
+            let (k, v) = line.split_once(':').ok_or("Header: Value")?;
+            match k.trim().to_ascii_lowercase().as_str() {
+                "range" | "if-range" | "content-length" | "host" | "transfer-encoding"
+                | "accept-encoding" => return Err(format!("Reserved: {k}").into()),
+                "cookie" | "authorization" if !credentials => continue,
+                _ => req = req.header(k.trim(), v.trim()),
+            }
+        }
+        if let Some((from, end, tag)) = range {
+            req = req.header("Range", format!("bytes={from}-{}", end - 1));
+            if !tag.is_empty() {
+                req = req.header("If-Range", tag);
+            }
+        }
+        let res = match req.call() {
+            Err(ureq::Error::StatusCode(416)) if range.is_some() => return Err("HTTP 416".into()),
+            result => result.map_err(request_error)?,
+        };
+        if !matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok((res, current));
+        }
+        let location = header(&res, "location");
+        if location.is_empty() {
+            return Err("Missing redirect location".into());
+        }
+        let next = current.join(location).map_err(err)?;
+        credentials &= next.host() == current.host()
+            && !(current.scheme() == "https" && next.scheme() == "http");
+        current = next;
+    }
+    Err("Too many redirects".into())
+}
+fn decode_name(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let mut decoded = [0];
+            hex::decode_to_slice([bytes.next()?, bytes.next()?], &mut decoded).ok()?;
+            decoded[0]
+        } else {
+            b
+        });
+    }
+    String::from_utf8(out).ok()
+}
+fn disposition(value: &str) -> Option<String> {
+    static PARAM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#";\s*([^=;\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))"#).unwrap()
+    });
+    let mut fallback = None;
+    for caps in PARAM.captures_iter(value) {
+        let raw = caps.get(2).or_else(|| caps.get(3)).unwrap().as_str().trim();
+        if caps[1].eq_ignore_ascii_case("filename*") {
+            let mut parts = raw.splitn(3, '\'');
+            if parts.next().unwrap().eq_ignore_ascii_case("utf-8")
+                && let Some(name) = parts.nth(1).and_then(decode_name).filter(|n| !n.is_empty())
+            {
+                return Some(clean(&name));
+            }
+        } else if caps[1].eq_ignore_ascii_case("filename") && !raw.is_empty() {
+            fallback = Some(clean(&raw.replace("\\\"", "\"").replace("\\\\", "\\")));
+        }
+    }
+    fallback
+}
+fn url_name(url: &url::Url) -> &str {
+    url.path_segments()
+        .and_then(|mut p| p.next_back())
+        .unwrap_or("")
+}
+fn response_name(q: &Shared, j: &Job, res: &Response, url: &url::Url) -> Answer<()> {
+    let original = url::Url::parse(&j.source).map_err(err)?;
+    if !j.name.is_empty() && j.name != clean(url_name(&original)) {
+        return Ok(());
+    }
+    let Some(base) = disposition(header(res, "content-disposition")).or_else(|| {
+        decode_name(url_name(url))
+            .filter(|n| !n.is_empty())
+            .map(|n| clean(&n))
+    }) else {
+        return Ok(());
+    };
+    let mut state = q.lock().unwrap();
+    let mut name = base.clone();
+    let path = Path::new(&base);
+    let mut n = 1;
+    while j.dir.join(&name).exists()
+        || state
+            .jobs
+            .iter()
+            .any(|x| x.id != j.id && x.dir == j.dir && x.name.eq_ignore_ascii_case(&name))
+    {
+        name = format!(
+            "{} ({n}){}",
+            path.file_stem().unwrap().to_string_lossy(),
+            path.extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default()
+        );
+        n += 1;
+    }
+    state
+        .jobs
+        .iter_mut()
+        .find(|x| x.id == j.id)
+        .ok_or("Removed")?
+        .name = name;
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Checkpoint {
+    total: u64,
+    validator: String,
+    blocks: Vec<Block>,
+}
+fn sidecar(part: &Path) -> PathBuf {
+    part.with_extension("part.json")
+}
+impl Checkpoint {
+    fn load(part: &Path, j: &Job) -> Option<Self> {
+        let len = part.metadata().ok()?.len();
+        let path = sidecar(part);
+        if path.is_symlink() || path.exists() && path.metadata().ok()?.len() > 65536 {
+            return None;
+        }
+        let mut map: Self = if path.exists() {
+            serde_json::from_slice(&fs::read(path).ok()?).ok()?
+        } else if !j.checkpointed && len > 0 && len < j.total {
+            Self {
+                total: j.total,
+                validator: j.validator.clone(),
+                blocks: vec![Block {
+                    end: j.total,
+                    received: len,
+                    written: len,
+                    ..Default::default()
+                }],
+            }
+        } else {
+            return None;
+        };
+        if map.total == 0
+            || map.total != j.total
+            || len > map.total
+            || map.validator != j.validator
+            || (map.validator.is_empty() && !j.refresh_pending)
+            || map.blocks.len() > 16
+        {
+            return None;
+        }
+        map.blocks.sort_by_key(|b| b.start);
+        let mut end = 0;
+        for b in &mut map.blocks {
+            if b.start != end
+                || b.end <= end
+                || b.end > map.total
+                || b.received > b.end - b.start
+                || b.written > b.received
+                || (b.written != 0 && b.start + b.written > len)
+            {
+                return None;
+            }
+            b.received = b.written;
+            b.stage = if b.start + b.written == b.end {
+                "done"
+            } else {
+                "connecting"
+            }
+            .into();
+            end = b.end;
+        }
+        (end == map.total).then_some(map)
+    }
+}
+struct Journal<'a> {
+    q: &'a Shared,
+    id: u64,
+    part: &'a Path,
+    file: File,
+    last: std::sync::Mutex<Instant>,
+}
+impl Journal<'_> {
+    fn save(&self, force: bool) -> Answer<()> {
+        let mut last = self.last.lock().unwrap();
+        if !force && last.elapsed() < Duration::from_secs(1) {
+            return Ok(());
+        }
+        let map = {
+            let state = self.q.lock().unwrap();
+            let item = state
+                .jobs
+                .iter()
+                .find(|x| x.id == self.id)
+                .ok_or("Removed")?;
+            Checkpoint {
+                total: item.total,
+                validator: item.validator.clone(),
+                blocks: item.blocks.clone(),
+            }
+        };
+        self.file.sync_all().map_err(err)?;
+        let path = sidecar(self.part);
+        let tmp = path.with_extension(format!("{}.tmp", getrandom::u64().map_err(err)?));
+        let mut out = File::create_new(&tmp).map_err(err)?;
+        let result = (|| -> Answer<()> {
+            serde_json::to_writer(&mut out, &map).map_err(err)?;
+            out.sync_all().map_err(err)?;
+            drop(out);
+            fs::rename(&tmp, path).map_err(err)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        *last = Instant::now();
+        result
+    }
+}
+const DIFFERENT: &str = "Liên kết mới khác tệp / New link points to a different file";
+fn valid_range(res: &Response, from: u64, end: u64, total: u64) -> bool {
+    res.status() == 206
+        && header(res, "content-range") == format!("bytes {from}-{}/{total}", end - 1)
+        && matches!(header(res, "content-encoding"), "" | "identity")
+        && res
+            .headers()
+            .get("content-length")
+            .is_none_or(|_| header(res, "content-length").parse() == Ok(end - from))
+}
+fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str) -> Transfer {
     let mut cfg = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(12)))
         .timeout_recv_response(Some(Duration::from_secs(25)))
@@ -201,240 +456,253 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str, retry: bool) -
     } else if !proxy.is_empty() {
         cfg = cfg.proxy(Some(ureq::Proxy::new(proxy).map_err(err)?))
     }
-    if !j.headers.is_empty() {
-        cfg = cfg.max_redirects(0)
-    }
-    let agent: ureq::Agent = cfg.build().into();
-    let mut req = agent.get(url).header("Accept-Encoding", "identity");
-    let headers = if url == j.source { &j.headers[..] } else { "" };
-    for h in headers.lines().filter(|s| !s.trim().is_empty()) {
-        let (k, v) = h.split_once(':').ok_or("Header: Value")?;
-        if matches!(
-            k.trim().to_ascii_lowercase().as_str(),
-            "range"
-                | "if-range"
-                | "content-length"
-                | "host"
-                | "transfer-encoding"
-                | "accept-encoding"
-        ) {
-            return Err(format!("Reserved: {k}").into());
-        }
-        req = req.header(k.trim(), v.trim())
-    }
-    let offset = if !retry && !j.validator.is_empty() && url == j.source {
-        part.metadata()
-            .ok()
-            .map(|m| m.len())
-            .filter(|n| j.total == 0 || *n < j.total)
-            .unwrap_or(0)
+    let agent: ureq::Agent = cfg.max_redirects(0).build().into();
+    let headers = if url == j.source {
+        j.headers.as_str()
     } else {
-        0
+        ""
     };
-    if offset > 0 {
-        req = req
-            .header("Range", format!("bytes={offset}-"))
-            .header("If-Range", &j.validator)
-    }
-    let res = req.call().map_err(request_error)?;
-    let header = |k: &str| {
-        res.headers()
-            .get(k)
-            .and_then(|x| x.to_str().ok())
-            .unwrap_or("")
-    };
-    let validator = if header("etag").starts_with('"') {
-        header("etag")
+    let mut map = if url == j.source {
+        Checkpoint::load(part, j)
     } else {
-        header("last-modified")
-    }
-    .to_owned();
-    let len = header("content-length").parse::<u64>().ok();
-    let (start, total) = match res.status().as_u16() {
-        200 => (0, len),
-        206 if offset > 0 && validator == j.validator => {
-            let range = header("content-range")
-                .strip_prefix(&format!("bytes {offset}-"))
-                .ok_or("Invalid Content-Range")?;
-            let (last, size) = range.split_once('/').ok_or("Missing size")?;
-            let size = size.parse::<u64>().map_err(err)?;
-            if offset >= size
-                || last.parse::<u64>().map_err(err)? != size - 1
-                || len.is_some_and(|n| n != size - offset)
-                || (j.total != 0 && size != j.total)
-            {
-                return Err("Invalid resume range".into());
+        None
+    };
+    let first = map
+        .as_ref()
+        .and_then(|m| m.blocks.iter().position(|b| b.stage != "done"));
+    let range = map.as_ref().map(|m| {
+        let (from, end) = first
+            .map(|i| {
+                let b = &m.blocks[i];
+                (b.start + b.written, b.end)
+            })
+            .unwrap_or((m.total - 1, m.total));
+        (from, end, m.validator.as_str())
+    });
+    let (mut res, mut final_url) = match get(&agent, url, headers, range) {
+        Err(Failure::Stop(e)) if range.is_some() && e == "HTTP 416" => {
+            if j.refresh_pending {
+                return Err(DIFFERENT.into());
             }
-            (offset, Some(size))
+            get(&agent, url, headers, None)?
         }
-        code => return Err(format!("HTTP {code}").into()),
+        result => result?,
     };
-
-    let file = if start > 0 {
-        File::options().write(true).open(part)
-    } else {
-        File::create(part)
+    if let Some((from, end, tag)) = range {
+        // A replacement server without validators can ignore If-Range even when it supports ranges.
+        if j.refresh_pending
+            && res.status() == 200
+            && !tag.is_empty()
+            && validator(&res).is_empty()
+            && header(&res, "content-length").parse() == Ok(j.total)
+        {
+            (res, final_url) = get(&agent, url, headers, Some((from, end, "")))?;
+        }
+        let same = validator(&res) == tag
+            || j.refresh_pending && (tag.is_empty() || validator(&res).is_empty());
+        if !same || !valid_range(&res, from, end, j.total) {
+            if j.refresh_pending {
+                if same
+                    && res.status() == 200
+                    && header(&res, "content-length").parse() == Ok(j.total)
+                {
+                    return Err("New link does not support range requests".into());
+                }
+                return Err(DIFFERENT.into());
+            }
+            map = None;
+            if res.status() != 200 {
+                (res, final_url) = get(&agent, url, headers, None)?;
+            }
+        }
     }
-    .map_err(err)?;
+    let total = if map.is_some() {
+        j.total
+    } else {
+        if res.status() != 200 {
+            return Err(format!("HTTP {}", res.status()).into());
+        }
+        let len = header(&res, "content-length").parse::<u64>().ok();
+        if j.refresh_pending
+            && (j.total == 0
+                || len != Some(j.total)
+                || !j.validator.is_empty()
+                    && !validator(&res).is_empty()
+                    && validator(&res) != j.validator)
+        {
+            return Err(DIFFERENT.into());
+        }
+        len.unwrap_or(0)
+    };
+    let tag = if matches!(header(&res, "content-encoding"), "" | "identity") {
+        validator(&res).to_owned()
+    } else {
+        String::new()
+    };
+    if url == j.source {
+        response_name(q, j, &res, &final_url)?;
+    }
     let ceiling = if j.adaptive && j.retries == 0 {
         q.lock().unwrap().prefs.connections
     } else {
         1
     };
-    let end = total.unwrap_or(0);
-    if end < start {
-        return Err("Invalid range size".into());
-    }
     let note = if j.adaptive && j.retries > 0 {
         "retry"
     } else if ceiling == 1 {
         "single"
-    } else if end - start < 2 * 1024 * 1024 {
+    } else if total < 2 * 1024 * 1024 {
         "size"
-    } else if !validator.starts_with('"')
-        || !headers.is_empty()
-        || header("accept-ranges") == "none"
-        || !matches!(header("content-encoding"), "" | "identity")
-    {
+    } else if tag.is_empty() || header(&res, "accept-ranges") == "none" {
         "unsupported"
     } else {
         ""
     };
-    let split = note.is_empty();
-    let saved = if url == j.source {
-        validator.clone()
-    } else {
-        String::new()
-    };
-    update(q, j.id, |item| {
-        // A sparse partial file is not a resumable prefix until workers have joined.
-        item.validator = if split { String::new() } else { saved.clone() };
-        item.blocks = vec![Block {
-            start,
-            end,
-            stage: "downloading".into(),
+    let resume = map.is_some();
+    let blocks = map.map(|m| m.blocks).unwrap_or_else(|| {
+        vec![Block {
+            end: total,
+            stage: "connecting".into(),
             ..Default::default()
-        }];
+        }]
+    });
+    let offset = blocks.iter().map(|b| b.written).sum();
+    let pending: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.stage != "done")
+        .map(|(i, b)| (i, b.start + b.written, b.end))
+        .collect();
+    update(q, j.id, |item| {
+        item.validator = if url == j.source {
+            tag.clone()
+        } else {
+            String::new()
+        };
+        item.refresh_pending = false;
+        item.checkpointed = true;
+        item.blocks = blocks;
         item.ceiling = ceiling;
         item.split_note = note.into();
-        item.total = end;
-        item.bytes = start;
-        item.offset = start;
-        item.connections = 1;
+        item.total = total;
+        item.bytes = offset;
+        item.offset = offset;
+        item.connections = 0;
         item.received = 0;
         item.written = 0;
         item.stage = "downloading".into();
     })?;
     q.lock().unwrap().save()?;
-    let reader = res.into_body().into_reader();
-    let result = if !split {
-        read_block(q, j, part, 0, start, reader)
-    } else {
-        thread::scope(|scope| -> Transfer {
-            let mut workers = vec![scope.spawn(move || read_block(q, j, part, 0, start, reader))];
+    if !resume && sidecar(part).try_exists().map_err(err)? {
+        fs::remove_file(sidecar(part)).map_err(err)?;
+    }
+    let file = File::options()
+        .write(true)
+        .create(!resume)
+        .truncate(!resume)
+        .open(part)
+        .map_err(err)?;
+    let journal = Journal {
+        q,
+        id: j.id,
+        part,
+        file,
+        last: std::sync::Mutex::new(Instant::now()),
+    };
+    journal.save(true)?;
+    let mut initial = Some(res);
+    let journal = &journal;
+    let agent = &agent;
+    let tag = tag.as_str();
+    let result = thread::scope(|scope| -> Transfer {
+        let mut workers = Vec::new();
+        for (index, from, end) in pending {
+            if workers.len() >= usize::from(ceiling.max(1)) {
+                let worker: thread::ScopedJoinHandle<'_, Transfer> = workers.remove(0);
+                worker.join().map_err(|_| "HTTP worker failed")??;
+            }
+            let response = if let Some(r) = initial.take() {
+                r
+            } else {
+                let (r, _) = get(agent, url, headers, Some((from, end, tag)))?;
+                if !valid_range(&r, from, end, total) || validator(&r) != tag {
+                    return Err("Invalid resume range".into());
+                }
+                r
+            };
+            update(q, j.id, |item| {
+                item.blocks[index].stage = "downloading".into();
+                item.connections += 1;
+            })?;
+            workers.push(scope.spawn(move || {
+                read_block(journal, j, index, from, response.into_body().into_reader())
+            }));
+        }
+        if !resume && note.is_empty() {
             for index in 1..usize::from(ceiling) {
                 thread::sleep(Duration::from_millis(120));
                 let mut candidate = None;
                 update(q, j.id, |item| {
-                    if item.blocks.iter().any(|b| b.stage == "error") {
-                        return;
-                    }
-                    candidate = item
-                        .blocks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| (b.end - b.start - b.received, i, b.end))
-                        .filter(|(left, _, _)| *left >= 2 * 1024 * 1024)
-                        .max();
-                    if let Some((left, _, end)) = candidate {
-                        item.blocks.push(Block {
-                            start: end - left / 2,
-                            end,
-                            stage: "connecting".into(),
-                            ..Default::default()
-                        });
+                    if !item.blocks.iter().any(|b| b.stage == "error") {
+                        candidate = item
+                            .blocks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| (b.end - b.start - b.received, i, b.end))
+                            .filter(|(left, _, _)| *left >= 2 * 1024 * 1024)
+                            .max();
                     }
                 })?;
                 let Some((left, parent, end)) = candidate else {
                     break;
                 };
                 let from = end - left / 2;
-                let range = format!("{from}-{}", end - 1);
-                let response = agent
-                    .get(url)
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", format!("bytes={range}"))
-                    .header("If-Range", &validator)
-                    .config()
-                    .timeout_recv_response(Some(Duration::from_secs(4)))
-                    .build()
-                    .call();
-                let valid = response.ok().filter(|r| {
-                    r.status() == 206
-                        && r.headers()
-                            .get("etag")
-                            .is_some_and(|v| v == validator.as_str())
-                        && r.headers().get("content-range").is_some_and(|v| {
-                            v == format!("bytes {range}/{}", total.unwrap()).as_str()
-                        })
-                        && r.headers()
-                            .get("content-encoding")
-                            .is_none_or(|v| v == "identity")
-                });
+                let valid = get(agent, url, headers, Some((from, end, tag)))
+                    .ok()
+                    .filter(|(r, _)| valid_range(r, from, end, total) && validator(r) == tag);
                 let mut accepted = false;
                 update(q, j.id, |item| {
                     let b = &mut item.blocks[parent];
                     if valid.is_some() && b.stage != "error" && b.start + b.received < from {
                         b.end = from;
-                        item.blocks[index].stage = "downloading".into();
+                        item.blocks.push(Block {
+                            start: from,
+                            end,
+                            stage: "downloading".into(),
+                            ..Default::default()
+                        });
                         item.connections += 1;
                         accepted = true;
-                    } else {
-                        item.blocks.pop();
-                        if valid.is_none() {
-                            item.split_note = "limited".into()
-                        }
+                    } else if valid.is_none() {
+                        item.split_note = "limited".into()
                     }
                 })?;
                 if !accepted {
                     break;
                 }
-                let reader = valid.unwrap().into_body().into_reader();
-                workers.push(scope.spawn(move || read_block(q, j, part, index, from, reader)));
+                let reader = valid.unwrap().0.into_body().into_reader();
+                workers.push(scope.spawn(move || read_block(journal, j, index, from, reader)));
             }
-            for worker in workers {
-                worker.join().map_err(|_| "HTTP worker failed")??;
-            }
-            Ok(())
-        })
-    };
-    if split && result.is_err() {
-        let mut s = q.lock().unwrap();
-        if let Some(item) = s.jobs.iter_mut().find(|x| x.id == j.id) {
-            let prefix = start + item.blocks[0].written;
-            item.connections = 0;
-            item.blocks.truncate(1);
-            item.blocks[0].end = end;
-            item.blocks[0].stage = "interrupted".into();
-            item.split_note = "prefix".into();
-            file.set_len(prefix).map_err(err)?;
-            item.bytes = prefix;
-            item.validator = saved;
         }
-    }
+        for worker in workers {
+            worker.join().map_err(|_| "HTTP worker failed")??;
+        }
+        Ok(())
+    });
+    journal.save(true)?;
     result?;
     update(q, j.id, |item| item.stage = "syncing".into())?;
-    file.sync_all().map_err(err)?;
     Ok(())
 }
 fn read_block(
-    q: &Shared,
+    journal: &Journal,
     j: &Job,
-    part: &Path,
     index: usize,
     start: u64,
     mut reader: impl Read,
 ) -> Transfer {
+    let q = journal.q;
+    let part = journal.part;
     let result = (|| -> Transfer {
         let mut file = File::options().write(true).open(part).map_err(err)?;
         file.seek(std::io::SeekFrom::Start(start)).map_err(err)?;
@@ -490,6 +758,7 @@ fn read_block(
                 "downloading".clone_into(&mut b.stage);
                 "downloading".clone_into(&mut item.stage);
             })?;
+            journal.save(false)?;
             pace(q, j, size, index)?;
         }
         Ok(())
@@ -794,32 +1063,44 @@ pub fn run(q: &Shared, j: &Job) -> Transfer {
         return external(q, j, Path::new(""));
     }
     fs::create_dir_all(&j.dir).map_err(err)?;
-    let dest = j.dir.join(&j.name);
+    let mut dest = j.dir.join(&j.name);
     let part: PathBuf = j.dir.join(format!(".fluxdown-{}-{}.part", j.id, j.token));
-    if dest.exists() || part.is_symlink() {
+    if (!j.name.is_empty() && dest.exists()) || part.is_symlink() {
         return Err("Đích đã tồn tại".into());
     }
     if j.mode == "http" {
         let mut result = Err("No source".into());
-        let mut retry = false;
         'outer: for url in std::iter::once(&j.source).chain(&j.mirrors) {
             for proxy in proxy_plan(j) {
                 update(q, j.id, |item| {
                     item.stage = "connecting".into();
                     item.connections = 0;
                 })?;
-                result = http(q, j, &part, url, proxy, retry);
+                let current = q
+                    .lock()
+                    .unwrap()
+                    .jobs
+                    .iter()
+                    .find(|x| x.id == j.id)
+                    .ok_or("Removed")?
+                    .clone();
+                result = http(q, &current, &part, url, proxy);
                 if result.is_ok() {
                     break 'outer;
                 }
-                retry = true
+                if j.refresh_pending {
+                    return result;
+                }
             }
         }
         result?;
     } else {
         external(q, j, &part)?
     }
-    update(q, j.id, |item| item.stage = "saving".into())?;
+    update(q, j.id, |item| {
+        item.stage = "saving".into();
+        dest = item.dir.join(&item.name);
+    })?;
     if dest.exists() {
         return Err("Đích đã tồn tại".into());
     }
@@ -827,6 +1108,9 @@ pub fn run(q: &Shared, j: &Job) -> Transfer {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     if unsafe { MoveFileW(wide(&part).as_ptr(), wide(&dest).as_ptr()) } == 0 {
         return Err(err(std::io::Error::last_os_error()).into());
+    }
+    if j.mode == "http" {
+        let _ = fs::remove_file(sidecar(&part));
     }
     Ok(())
 }
@@ -860,4 +1144,20 @@ fn proxy_modes() {
     assert_eq!(proxy_plan(&j)[0], "direct");
     j.proxy_mode = "always".into();
     assert!(!proxy_plan(&j).contains(&"direct"));
+}
+
+#[test]
+fn download_names() {
+    for (value, name) in [
+        ("attachment; filename=plain.txt", "plain.txt"),
+        (r#"attachment; filename="a (1); b?.txt""#, "a (1); b_.txt"),
+        (
+            "attachment; filename=old; filename*=UTF-8'vi'T%E1%BA%A3i%20%2B.zip",
+            "Tải +.zip",
+        ),
+        ("attachment; filename=ok; filename*=UTF-8''%FF", "ok"),
+        (r#"attachment; filename="a<b>:c|*.txt""#, "a_b__c__.txt"),
+    ] {
+        assert_eq!(disposition(value).as_deref(), Some(name));
+    }
 }

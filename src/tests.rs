@@ -353,10 +353,12 @@ fn adaptive_ranges_respect_server_limits() {
     for (cap, disconnect) in [(1, false), (2, false), (3, false), (2, true)] {
         let q = setup();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let job = enqueue(
+        let mut job = enqueue(
             &q,
             format!("http://{}/blocks.bin", listener.local_addr().unwrap()),
         );
+        job.headers = "Cookie: test=1".into();
+        q.lock().unwrap().jobs[0].headers = job.headers.clone();
         let server = thread::spawn(move || {
             thread::scope(|scope| {
                 for index in 0..=cap {
@@ -369,6 +371,7 @@ fn adaptive_ranges_respect_server_limits() {
                             assert!(n>0);
                             req.push_str(&String::from_utf8_lossy(&buf[..n]));
                         }
+                        assert!(req.to_lowercase().contains("cookie: test=1"));
                         if index==cap {
                             write!(conn,"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n").unwrap();
                             return
@@ -386,7 +389,7 @@ fn adaptive_ranges_respect_server_limits() {
                         };
                         write!(conn,"ETag: \"rev\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",to-from+1).unwrap();
                         thread::sleep(std::time::Duration::from_millis(700));
-                        if disconnect && index==1 {return}
+                        if disconnect && index==0 {return}
                         for pos in (from..=to).step_by(65536) {
                             if conn.write_all(&vec![(pos/65536) as u8;65536]).is_err(){break}
                         }
@@ -405,7 +408,36 @@ fn adaptive_ranges_respect_server_limits() {
             let part = job
                 .dir
                 .join(format!(".fluxdown-{}-{}.part", job.id, job.token));
-            assert_eq!(part.metadata().unwrap().len(), interrupted.bytes);
+            assert_eq!(part.metadata().unwrap().len(), SIZE as u64);
+            let sidecar = part.with_extension("part.json");
+            let map: serde_json::Value =
+                serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+            assert_eq!(map["blocks"][1]["written"], SIZE / 2);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut restored = Queue::load(job.dir.join("state.json"), job.dir.clone()).unwrap();
+            let retry = &mut restored.jobs[0];
+            retry.source = format!("http://{}/blocks.bin", listener.local_addr().unwrap());
+            retry.headers = job.headers.clone();
+            retry.status = "running".into();
+            let retry = retry.clone();
+            let state = Arc::new(Mutex::new(restored));
+            let server = thread::spawn(move || {
+                let (mut conn, request) = http_request(&listener);
+                assert!(request.contains("range: bytes=0-4194303"));
+                write!(conn,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4194303/{SIZE}\r\nContent-Length: 4194304\r\nETag: \"rev\"\r\n\r\n").unwrap();
+                conn.write_all(&vec![1; SIZE / 2]).unwrap();
+            });
+            transfer::run(&state, &retry).unwrap();
+            server.join().unwrap();
+            assert!(!sidecar.exists());
+            let bytes = fs::read(job.dir.join("blocks.bin")).unwrap();
+            assert!(bytes[..SIZE / 2].iter().all(|b| *b == 1));
+            assert!(
+                bytes[SIZE / 2..]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| *b == ((i + SIZE / 2) / 65536) as u8)
+            );
             fs::remove_dir_all(job.dir).unwrap();
             continue;
         }
@@ -429,4 +461,107 @@ fn adaptive_ranges_respect_server_limits() {
         );
         fs::remove_dir_all(job.dir).unwrap();
     }
+}
+
+fn http_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
+    let (mut conn, _) = listener.accept().unwrap();
+    let mut request = String::new();
+    while !request.contains("\r\n\r\n") {
+        let mut buf = [0; 4096];
+        let n = conn.read(&mut buf).unwrap();
+        assert!(n > 0);
+        request.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    (conn, request.to_lowercase())
+}
+#[test]
+fn sparse_refresh_checks_before_writing() {
+    let q = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut j = enqueue(&q, format!("http://{}/new", listener.local_addr().unwrap()));
+    j.total = 8;
+    j.validator = "\"a\"".into();
+    j.refresh_pending = true;
+    j.checkpointed = true;
+    j.name = "mine".into();
+    q.lock().unwrap().jobs[0] = j.clone();
+    let part = j.dir.join(format!(".fluxdown-{}-{}.part", j.id, j.token));
+    let path = part.with_extension("part.json");
+    fs::write(&part, b"ab..ef..").unwrap();
+    let map = r#"{"total":8,"validator":"\"a\"","blocks":[{"start":4,"end":8,"received":2,"written":2},{"start":0,"end":4,"received":3,"written":2}]}"#;
+    fs::write(&path, map).unwrap();
+    let server = thread::spawn(move || {
+        for (range, size, body) in [("2-3", 9, "xx"), ("2-3", 8, "cd"), ("6-7", 8, "gh")] {
+            let (mut conn, req) = http_request(&listener);
+            assert!(req.contains(&format!("range: bytes={range}")));
+            assert!(req.contains("if-range: \"a\""));
+            write!(conn,"HTTP/1.1 206 Partial Content\r\nContent-Disposition: attachment; filename=other\r\nContent-Range: bytes {range}/{size}\r\nETag: \"a\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    assert!(
+        matches!(transfer::run(&q,&j),Err(transfer::Failure::Stop(s)) if s.contains("different file"))
+    );
+    assert_eq!(fs::read(&part).unwrap(), b"ab..ef..");
+    assert_eq!(fs::read_to_string(&path).unwrap(), map);
+    transfer::run(&q, &j).unwrap();
+    server.join().unwrap();
+    assert_eq!(fs::read(j.dir.join("mine")).unwrap(), b"abcdefgh");
+    assert!(!path.exists());
+    fs::remove_dir_all(j.dir).unwrap();
+}
+#[test]
+fn redirects_filter_credentials_and_rename() {
+    let q = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut j = enqueue(&q, format!("http://127.0.0.1:{port}/download"));
+    j.headers="Cookie: sid=test\nAuthorization: Basic YTpi\nReferer: https://example.org/\nUser-Agent: TestAgent".into();
+    q.lock().unwrap().jobs[0] = j.clone();
+    fs::write(j.dir.join("final name.zip"), b"old").unwrap();
+    let server = thread::spawn(move || {
+        for i in 0..3 {
+            let (mut conn, req) = http_request(&listener);
+            assert_eq!(req.contains("cookie: sid=test"), i < 2);
+            assert_eq!(req.contains("authorization: basic ytpi"), i < 2);
+            assert!(
+                req.contains("referer: https://example.org/")
+                    && req.contains("user-agent: testagent")
+            );
+            let status = match i {
+                0 => "302 Found\r\nLocation: /next".into(),
+                1 => format!("302 Found\r\nLocation: http://localhost:{port}/final%20name.zip"),
+                _ => "200 OK".into(),
+            };
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    transfer::run(&q, &j).unwrap();
+    server.join().unwrap();
+    assert!(j.dir.join("final name (1).zip").exists());
+    fs::remove_dir_all(j.dir).unwrap();
+}
+
+#[test]
+fn changed_validator_restarts_and_uses_server_name() {
+    let q = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let j = enqueue(&q, format!("http://{}/get", listener.local_addr().unwrap()));
+    let server = thread::spawn(move || {
+        let (mut conn, _) = http_request(&listener);
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\nab").unwrap();
+        drop(conn);
+        let (mut conn, req) = http_request(&listener);
+        assert!(req.contains("if-range: wed, 21 oct 2015 07:28:00 gmt"));
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename*=UTF-8''new%20file.txt\r\nETag: \"v2\"\r\nContent-Length: 4\r\n\r\nwxyz").unwrap();
+    });
+    assert!(transfer::run(&q, &j).is_err());
+    let retry = q.lock().unwrap().jobs[0].clone();
+    transfer::run(&q, &retry).unwrap();
+    server.join().unwrap();
+    assert_eq!(fs::read(j.dir.join("new file.txt")).unwrap(), b"wxyz");
+    fs::remove_dir_all(j.dir).unwrap();
 }

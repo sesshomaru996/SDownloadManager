@@ -73,6 +73,8 @@ pub struct Job {
     pub proxy: String,
     pub trackers: String,
     pub validator: String,
+    pub refresh_pending: bool,
+    pub checkpointed: bool,
     pub mirrors: Vec<String>,
     #[serde(skip_serializing)]
     pub headers: String,

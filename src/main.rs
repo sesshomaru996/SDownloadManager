@@ -83,7 +83,7 @@ fn edit(q: State<Shared>, job: Job) -> Answer<()> {
                 return Err("HTTP(S) only".into());
             }
             j.source = job.source;
-            j.validator.clear()
+            j.refresh_pending = j.total != 0 || j.bytes != 0;
         }
         if j.mode != "http" && !job.headers.is_empty() {
             return Err("Custom headers: HTTP only".into());

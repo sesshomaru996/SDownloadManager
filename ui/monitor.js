@@ -319,11 +319,36 @@ function monitor() {
       : '') +
     action('show', 'folder-open') +
     (['paused', 'error'].includes(j.status)
-      ? action('edit', 'pencil') + action('resume', 'play', labels.resume, 'primary')
+      ? (j.mode === 'http'
+          ? action('refresh-address', 'link', t('Cập nhật địa chỉ tải', 'Refresh address'))
+          : '') +
+        action('edit', 'pencil') +
+        action('resume', 'play', labels.resume, 'primary')
       : ['queued', 'running'].includes(j.status)
         ? (j.mode === 'stream' && j.status === 'running' ? action('finish', 'check') : '') +
           action('pause', 'pause', labels.pause, 'primary')
         : '')
+  const address = actions.querySelector('[data-act=refresh-address]')
+  if (address) {
+    address.onclick = async (event) => {
+      event.stopPropagation()
+      const source = prompt(t('Cập nhật địa chỉ tải', 'Refresh address'), j.source)?.trim()
+      if (!source || source === j.source) return
+      try {
+        let headers = await invoke('headers', { id: j.id })
+        const oldUrl = new URL(j.source)
+        const next = new URL(source)
+        if (oldUrl.hostname !== next.hostname || (oldUrl.protocol === 'https:' && next.protocol === 'http:'))
+          headers = headers.split('\n').filter((line) => !/^\s*(cookie|authorization)\s*:/i.test(line)).join('\n')
+        await invoke('edit', { job: { ...j, source, headers } })
+        await refresh()
+        const updated = data.jobs.find((item) => item.id === j.id)
+        if (updated && address.isConnected && modal.open) details(updated)
+      } catch (error) {
+        toast(String(error))
+      }
+    }
+  }
   if (waiting(j)) {
     actions.querySelector('[data-act=up]').disabled = index <= 0
     actions.querySelector('[data-act=down]').disabled = index >= peers.length - 1
