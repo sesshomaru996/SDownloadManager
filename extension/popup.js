@@ -104,6 +104,56 @@ function showSetup(open) {
   else search.focus()
 }
 settings.onclick = () => showSetup(form.hidden)
+const youtube = $('#youtube')
+const ytEnabled = $('#ytEnabled')
+const ytFilters = $('#ytFilters')
+const ytDefaults = { enabled: false, blocked: ['vp8', 'vp9', 'av1'] }
+$('#ytTitle').textContent = t('Lọc codec khi phát YouTube', 'YouTube playback filters')
+$('#ytVideo').textContent = t('Chặn codec video', 'Block video codecs')
+$('#ytAudio').textContent = t('Chặn codec âm thanh', 'Block audio codecs')
+$('#ytFps').textContent = t('Chặn 60 FPS trở lên', 'Block 60 FPS and above')
+$('#ytReset').textContent = t('Khôi phục mặc định', 'Reset defaults')
+$('#ytHint').textContent = t(
+  'Tải lại YouTube để áp dụng. Chỉ dùng H.264 có thể mất 1440p và 4K.',
+  'Reload YouTube to apply. H.264 alone may remove 1440p and 4K.',
+)
+let ytSaved
+function showYoutube({ enabled, blocked }) {
+  ytEnabled.checked = enabled
+  ytFilters.disabled = !enabled
+  for (const input of ytFilters.querySelectorAll('input')) input.checked = blocked.includes(input.value)
+}
+async function saveYoutube() {
+  const blocked = Array.from(ytFilters.querySelectorAll('input:checked'), input => input.value)
+  if ((blocked.includes('opus') && blocked.includes('aac')) ||
+      ['h264', 'vp8', 'vp9', 'av1'].every(codec => blocked.includes(codec))) {
+    showYoutube(ytSaved)
+    statusText.textContent = t('Giữ lại ít nhất một codec cho mỗi nhóm.', 'Allow at least one codec per group.')
+    return
+  }
+  const next = { enabled: ytEnabled.checked, blocked }
+  const focused = document.activeElement
+  youtube.inert = true
+  try {
+    await api.storage.local.set({ youtube: next })
+    ytSaved = next
+    statusText.textContent = t('Đã lưu. Tải lại YouTube.', 'Saved. Reload YouTube.')
+  } catch (error) {
+    statusText.textContent = error.message
+  } finally {
+    showYoutube(ytSaved)
+    youtube.inert = false
+    if (youtube.contains(focused)) focused.focus()
+  }
+}
+youtube.onchange = event => {
+  event.stopPropagation()
+  saveYoutube()
+}
+$('#ytReset').onclick = () => {
+  showYoutube(ytDefaults)
+  saveYoutube()
+}
 const tokens = (id) =>
   $(id)
     .value.toLowerCase()
@@ -298,11 +348,14 @@ scan.onclick = async () => {
 }
 async function init() {
   settings.disabled = true
-  const [rules, badge, scripts] = await Promise.all([
+  const [rules, badge, scripts, playback] = await Promise.all([
     savedRules(),
     api.action.getBadgeText({}),
     api.scripting.getRegisteredContentScripts({ ids }),
+    api.storage.local.get('youtube'),
   ])
+  ytSaved = playback.youtube ?? ytDefaults
+  showYoutube(ytSaved)
   panel.checked = !!scripts.length
   auto.checked = !!rules?.auto
   $('#minimum').value = (rules.min_size || 0) / 1024

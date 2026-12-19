@@ -161,6 +161,21 @@ fieldset {
   margin: 0;
   min-width: 0;
 }
+#youtube {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+}
+#ytFilters div {
+  display: flex;
+  gap: 16px;
+}
+#ytFilters label {
+  gap: 4px;
+  padding-block: 6px;
+}
+#ytFilters legend {
+  font-weight: bold;
+}
 form input:not([type='checkbox']) {
   width: 100%;
   box-sizing: border-box;

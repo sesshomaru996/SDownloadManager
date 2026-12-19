@@ -60,6 +60,26 @@
         <input type="number" id="minimum" min="0" step="1" value="0" />
         <p id="warning"></p>
       </fieldset>
+      <section id="youtube">
+        <label><input type="checkbox" id="ytEnabled" /><span id="ytTitle"></span></label>
+        <fieldset id="ytFilters" disabled>
+          <legend id="ytVideo"></legend>
+          <div>
+            <label><input type="checkbox" value="h264" />H.264</label>
+            <label><input type="checkbox" value="vp8" />VP8</label>
+            <label><input type="checkbox" value="vp9" />VP9</label>
+            <label><input type="checkbox" value="av1" />AV1</label>
+          </div>
+          <strong id="ytAudio"></strong>
+          <div>
+            <label><input type="checkbox" value="opus" />Opus</label>
+            <label><input type="checkbox" value="aac" />AAC</label>
+          </div>
+          <label><input type="checkbox" value="fps" /><span id="ytFps"></span></label>
+        </fieldset>
+        <button type="button" id="ytReset"></button>
+        <p id="ytHint"></p>
+      </section>
     </form>
     <footer>
       <span role="status"></span>
