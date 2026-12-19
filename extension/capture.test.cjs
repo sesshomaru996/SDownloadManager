@@ -111,41 +111,54 @@ async function test() {
   rules.auto = true
   status = 429
   holds.length = 0
+  nativeReply = { ok: false }
   await ctx.onDownload(item)
   assert.equal(badge, '!')
   assert.equal(actions.length, 0)
   assert.deepEqual(holds, ['pause 4', 'resume 4'])
+  nativeReply = { ok: true }
+  status = 429
+  actions.length = 0
+  await ctx.onDownload(item)
+  assert.equal(badge, 'OK')
+  assert.deepEqual(actions, ['cancel 4', 'erase 4'])
+  actions.length = 0
+  holds.length = 0
   status = 202
   await ctx.onDownload({ ...item, referrer: 'https://notprivate.test/' })
   assert.equal(badge, 'OK')
   assert.deepEqual(actions, ['cancel 4', 'erase 4'])
+  const before = sent.length
+  const d = before - 2
   rules.endpoint = 'http://public.test/'
+  nativeReply = { ok: false }
   await ctx.onDownload(item)
   assert.equal(badge, '!')
-  assert.equal(sent.length, 3)
+  nativeReply = { ok: true }
+  assert.equal(sent.length, before + 1)
   assert.deepEqual(actions, ['cancel 4', 'erase 4'])
   rules.endpoint = 'native'
   await ctx.request('native')
-  assert.equal(sent[3].ping, true)
+  assert.equal(sent[3 + d].ping, true)
   assert.equal(await ctx.forward({ linkUrl: item.url, stream: true, stream_video_id: 2, stream_audio_id: 0, pageUrl: 'https://page.test/' }), true)
-  assert.equal(sent[4].capture, false)
-  assert.equal(sent[4].headers, 'Cookie: a=1; b=2\nReferer: https://page.test/\nUser-Agent: Test UA')
-  assert.equal(sent[4].stream, true)
-  assert.equal(sent[4].stream_video_id, 2)
-  assert.equal(sent[4].stream_audio_id, 0)
-  assert.equal(sent[4].url, 'https://example.test/file.ZIP?sig=1')
+  assert.equal(sent[4 + d].capture, false)
+  assert.equal(sent[4 + d].headers, 'Cookie: a=1; b=2\nReferer: https://page.test/\nUser-Agent: Test UA')
+  assert.equal(sent[4 + d].stream, true)
+  assert.equal(sent[4 + d].stream_video_id, 2)
+  assert.equal(sent[4 + d].stream_audio_id, 0)
+  assert.equal(sent[4 + d].url, 'https://example.test/file.ZIP?sig=1')
   assert.equal(await ctx.forward({ linkUrl: 'file:///private' }), false)
-  assert.equal(sent.length, 5)
+  assert.equal(sent.length, 5 + d)
   await ctx.onDownload(item)
-  assert.equal(sent.length, 6)
-  assert.equal(sent[5].ping, true)
+  assert.equal(sent.length, 6 + d)
+  assert.equal(sent[5 + d].ping, true)
   await ctx.onDownload({ ...item, filename: 'C:\\tmp\\movie.MP4', totalBytes: 2048, mime: 'video/mp4' })
-  assert.equal(sent.length, 8)
-  assert.equal(sent[7].url, 'https://example.test/file.ZIP?sig=1')
-  assert.equal(sent[7].filename, 'movie.MP4')
-  assert.equal(sent[7].size, 2048)
-  assert.equal(sent[7].mime, 'video/mp4')
-  assert.equal(sent[7].capture, true)
+  assert.equal(sent.length, 8 + d)
+  assert.equal(sent[7 + d].url, 'https://example.test/file.ZIP?sig=1')
+  assert.equal(sent[7 + d].filename, 'movie.MP4')
+  assert.equal(sent[7 + d].size, 2048)
+  assert.equal(sent[7 + d].mime, 'video/mp4')
+  assert.equal(sent[7 + d].capture, true)
   assert.equal(actions.length, 4)
   const video = { ...item, finalUrl: 'https://cdn.test/video.mp4', referrer: 'https://page.test/' }
   nativeReply = { ok: false }
@@ -156,7 +169,7 @@ async function test() {
   nativeReply = { ok: true, bypass: true }
   await ctx.onDownload(video)
   await ctx.onDownload(video)
-  assert.equal(sent.length, 12)
+  assert.equal(sent.length, 12 + d)
   assert.equal(actions.length, 4)
 }
 test().catch((e) => {

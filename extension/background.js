@@ -57,7 +57,11 @@ async function forward(info, item) {
         const types = prefs.types ? prefs.types.toLowerCase().split(/[,\s]+/).filter(Boolean) : rules.types
         const min_size = Math.max(rules.min_size || 0, prefs.min_size || 0)
         if (!matchesDownload(item, { ...rules, types, min_size })) return
-        const reply = await request(rules.endpoint, url, { item })
+        // A stale or unreachable custom endpoint must not block capture: fall back to native messaging.
+        const reply = await request(rules.endpoint, url, { item }).catch((e) => {
+          if (rules.endpoint === 'native') throw e
+          return request('native', url, { item })
+        })
         if (decision(reply) === 'bypass') {
           await api.storage.session.set({ [key]: Date.now() + 120000 })
           return
@@ -65,6 +69,7 @@ async function forward(info, item) {
         await api.downloads.cancel(item.id)
         await api.downloads.erase({ id: item.id })
         handled = true
+        taken.add(item.id)
       } finally {
         if (held && !handled) await api.downloads.resume(item.id).catch(() => {})
         quiet(handled)
@@ -100,7 +105,24 @@ api.contextMenus.onClicked.addListener(async (info) => {
   }
 })
 
+// Items the app has taken over. onDeterminingFilename runs before the browser's "Save as" dialog,
+// so holding it until the app has decided keeps that dialog from appearing for captured downloads.
+const taken = new Set()
+const pending = new Map()
+
 function onDownload(item) {
-  return forward(null, item)
+  if (!pending.has(item.id)) {
+    const job = forward(null, item).finally(() => pending.delete(item.id))
+    pending.set(item.id, job)
+  }
+  return pending.get(item.id)
 }
 api.downloads.onCreated.addListener(onDownload)
+api.downloads.onDeterminingFilename?.addListener((item, suggest) => {
+  if (taken.has(item.id)) return
+  onDownload(item).then(
+    () => taken.has(item.id) || suggest(),
+    () => suggest(),
+  )
+  return true
+})
