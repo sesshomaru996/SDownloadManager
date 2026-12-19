@@ -233,6 +233,7 @@ fn main() {
                 .map_err(std::io::Error::other)?;
             let q = Arc::new(Mutex::new(s));
             app.manage(q.clone());
+            ytdlp::QUEUE.get_or_init(|| q.clone());
             credentials::restore(&q);
             organize::init(&q);
             desktop::setup(app)?;
@@ -263,6 +264,9 @@ fn main() {
             native::native_bridge,
             ytdlp::probe_video,
             ytdlp::install_ytdlp,
+            ytdlp::install_ffmpeg,
+            ytdlp::tool_status,
+            ytdlp::cancel_tool,
             native::capture_info,
             native::probe,
             add,

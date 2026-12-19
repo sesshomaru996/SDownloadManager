@@ -689,7 +689,7 @@ svg.share-qr {
   margin: 12px auto;
   stroke: none;
 }
-#groups fieldset {
+#externalTools article, #groups fieldset {
   position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
@@ -701,6 +701,10 @@ svg.share-qr {
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+#externalTools article { display: block; padding: 14px; overflow-wrap: anywhere }
+#externalTools article div { display: flex; flex-wrap: wrap; gap: 8px }
+#externalTools progress { width: 100%; accent-color: var(--accent) }
+#externalTools small { color: var(--muted); display: block; margin-top: 5px }
 #groups label { margin: 0; min-width: 0 }
 #groups label:last-of-type { grid-column: 1 / -1 }
 #groups button.icon {

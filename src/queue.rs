@@ -243,6 +243,8 @@ fn local_time() -> (u16, u16) {
 pub struct Preferences {
     #[serde(default)]
     pub ytdlp_path: PathBuf,
+    #[serde(default)]
+    pub ffmpeg_path: PathBuf,
     pub checksums: BTreeMap<String, crate::post::Checksum>,
     pub clipboard_watch: bool,
     pub silent: bool,
@@ -291,6 +293,7 @@ impl Default for Preferences {
             paused: false,
             limit: 0,
             ytdlp_path: PathBuf::new(),
+            ffmpeg_path: PathBuf::new(),
             mode: "auto".into(),
             dedupe: false,
             per_host: 0,
