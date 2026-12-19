@@ -19,14 +19,22 @@ function downloadSize(item) {
   return item.totalBytes > 0 ? item.totalBytes : item.fileSize > 0 ? item.fileSize : 0
 }
 
-function basename(item, target) {
-  if (item.filename) return item.filename.split(/[\\/]/).pop()
+function urlBasename(target) {
   const name = target.pathname.split('/').pop()
   try {
     return decodeURIComponent(name).split(/[\\/]/).pop()
   } catch {
     return name
   }
+}
+
+function basename(item, target) {
+  if (item.filename) return item.filename.split(/[\\/]/).pop()
+  const name = urlBasename(target)
+  // Chromium can report an opaque CDN URL before it reports the suggested filename.
+  const source = webURL(item.url)
+  const original = source && urlBasename(source)
+  return !/\.[^.]+$/.test(name) && /\.[^.]+$/.test(original || '') ? original : name
 }
 
 function matchesDownload(item, rules) {

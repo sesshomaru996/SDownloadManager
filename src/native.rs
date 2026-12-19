@@ -590,7 +590,7 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
                 let url = tauri::WebviewUrl::App(format!("capture.html?id={id}").into());
                 match tauri::WebviewWindowBuilder::new(&app, format!("capture-{id}"), url)
                     .title("S Download Manager")
-                    .inner_size(570., 470.)
+                    .inner_size(570., 495.)
                     .center()
                     .always_on_top(true)
                     .focused(true)
@@ -688,15 +688,22 @@ fn probe_request(r: Request) -> Answer<serde_json::Value> {
         cfg = cfg.max_redirects(0)
     }
     let agent: ureq::Agent = cfg.build().into();
-    let mut req = agent
-        .get(&r.url)
-        .header("Range", "bytes=0-0")
-        .header("Accept-Encoding", "identity");
-    for line in headers.lines() {
-        let (key, value) = line.split_once(':').ok_or("Invalid header")?;
-        req = req.header(key, value.trim());
-    }
-    let res = req.call().map_err(err)?;
+    let send = |head: bool| {
+        let mut req = if head {
+            agent.head(&r.url)
+        } else {
+            agent.get(&r.url).header("Range", "bytes=0-0")
+        };
+        for line in headers.lines() {
+            let (key, value) = line.split_once(':').ok_or("Invalid header")?;
+            req = req.header(key, value.trim());
+        }
+        req.header("Accept-Encoding", "identity").call().map_err(err)
+    };
+    let res = match send(false) {
+        Err(_) if r.size == 0 => send(true)?,
+        result => result?,
+    };
     if !res.status().is_success() {
         return Err("Probe failed".into());
     }

@@ -108,6 +108,10 @@ async function test() {
   assert.equal(ctx.matchesDownload({ ...item, totalBytes: -1, fileSize: 1023 }, rules), false)
   assert.equal(ctx.matchesDownload({ ...item, totalBytes: 1024 }, rules), true)
   assert.equal(ctx.matchesDownload(item, rules), true)
+  const redirected = { ...item, filename: '', finalUrl: 'https://cdn.test/opaque' }
+  assert.equal(ctx.matchesDownload(redirected, rules), true)
+  assert.equal(ctx.basename(redirected, new URL(redirected.finalUrl)), 'file.ZIP')
+  assert.equal(ctx.matchesDownload({ ...redirected, filename: 'movie.mp4' }, rules), false)
   assert.equal(ctx.buildHeaders([], '', 'bad\nInjected: x'), '')
   assert.equal(ctx.decision({ ok: true, bypass: false }), 'cancel')
   assert.equal(ctx.decision({ ok: true, bypass: true }), 'bypass')

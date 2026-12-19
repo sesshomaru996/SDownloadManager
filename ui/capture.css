@@ -83,10 +83,14 @@ form {
   min-width: 0;
 }
 
+.file-size {
+  font-size: 14px;
+  color: var(--text);
+}
+
 #size {
   color: var(--accent);
-  font-weight: 650;
-  flex: none;
+  font-weight: 700;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }

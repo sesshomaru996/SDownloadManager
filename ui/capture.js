@@ -26,10 +26,16 @@ function setNotice(msg, isError = false) {
 }
 
 function displaySize(bytes, pending = false) {
+  const size = $('size')
+  if (bytes == null || bytes < 0) {
+    size.textContent = pending ? checking : t('Chưa xác định', 'Unknown')
+    size.title = ''
+    return
+  }
+  const lang = document.documentElement.lang
   const unit = Math.min(4, Math.floor(Math.log2(bytes || 1) / 10))
-  $('size').textContent = bytes
-    ? (bytes / 1024 ** unit).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 2 }) + ' ' + ['B','KB','MB','GB','TB'][unit]
-    : (pending ? checking : unknown)
+  size.textContent = (bytes / 1024 ** unit).toLocaleString(lang, { maximumFractionDigits: 2 }) + ' ' + ['B','KB','MB','GB','TB'][unit]
+  size.title = bytes.toLocaleString(lang) + ' B'
 }
 
 function showDestination(result) {
@@ -125,7 +131,7 @@ async function analyze(install = false) {
       $('name').value = stem + suffix
       $('name').dataset.suffix = suffix
       $('name').setCustomValidity('')
-      displaySize(choice.size)
+      displaySize(choice.size || null)
       refresh()
     }
     $('quality').onchange()
@@ -152,6 +158,8 @@ $('mode').onchange = () => {
 
 async function init() {
   info = await invoke('capture_info', { id })
+  // Browser downloads use zero for unknown size; an explicit HTTP length of zero is valid.
+  if (!info.size) info.size = null
   for (const key of ['url', 'referrer']) $(key).textContent = $(key).title = info[key]
   $('origin').hidden = !info.referrer
   $('mime').textContent = $('mime').title = info.mime || ''
@@ -183,7 +191,7 @@ async function init() {
   try {
     const meta = await invoke('probe', { id })
     if ($('mode').value === 'ytdlp') return
-    displaySize(meta.size || info.size)
+    displaySize(info.size ?? meta.size)
     $('resume').textContent = meta.resume ? t('Có', 'Yes') : t('Không', 'No')
     if (meta.name && !info.suggested && $('name').value === info.name && !busy) {
       $('name').value = meta.name
