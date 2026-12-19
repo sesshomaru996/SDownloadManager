@@ -67,7 +67,9 @@ pub fn command(name: &str) -> Command {
     let local = std::env::current_exe()
         .unwrap()
         .with_file_name(format!("{name}.exe"));
-    let mut cmd = if local.is_file() {
+    let mut cmd = if name == "ffmpeg" && let Some(path) = crate::ytdlp::ffmpeg() {
+        Command::new(path)
+    } else if local.is_file() {
         Command::new(local)
     } else {
         Command::new(name)

@@ -3,6 +3,7 @@ async function settings() {
   const desktop = await invoke('desktop_settings')
   if (document.querySelector('dialog[open]')) return
   const p = data.prefs
+  const toolPaths = { ytdlp_path: p.ytdlp_path || '', ffmpeg_path: p.ffmpeg_path || '' }
   const pages = {
     general: ['settings-2', t('Chung', 'General')],
     queue: ['sliders-horizontal', t('Hàng đợi', 'Queue')],
@@ -12,6 +13,7 @@ async function settings() {
     rules: ['list-filter', t('Quy tắc theo trang', 'Site rules')],
     dataPage: ['folder-open', t('Dữ liệu', 'Data')],
     integration: ['globe', t('Kết nối', 'Integration')],
+    externalTools: ['wrench', t('Công cụ', 'Tools')],
   }
   const number = (key, label, value, max, min = 0) =>
     field(key, label, value, 'number', `required min="${min}" max="${max}"`)
@@ -32,6 +34,7 @@ async function settings() {
       <nav aria-label="${labels.settings}">${nav}</nav>
       <div class="panels">
         ${extras.html}
+        <section id="externalTools" hidden></section>
         <section id="general">
           <h3>${t('Thư mục tải xuống', 'Download folder')}</h3>
           ${folder(data.dir)}
@@ -135,6 +138,7 @@ async function settings() {
       const extensions = id => val(id).toLowerCase().split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean).join(',')
       const prefs = {
         ...extras.read(),
+        ...toolPaths,
         capture_min_size: +val('capture_min_size'),
         capture_auto_start: $('#capture_auto_start').checked,
         capture_types: extensions('capture_types'),
@@ -179,6 +183,7 @@ async function settings() {
       $('#' + item.dataset.page).hidden = !active
     }
     $('.panels').scrollTop = 0
+    if (id === 'externalTools' && !$('#externalTools').children.length) bindExternalTools(toolPaths)
   }
   for (const item of modal.querySelectorAll('[data-page]')) item.onclick = () => show(item.dataset.page)
   show('general')
