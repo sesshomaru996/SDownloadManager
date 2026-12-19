@@ -26,6 +26,8 @@ pub struct Block {
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Job {
+    #[serde(default)]
+    pub files_selected: Vec<u32>,
     pub overwrite: bool,
     pub schedule_stop: bool,
     #[serde(skip_serializing)]
@@ -153,10 +155,7 @@ impl Job {
         matches!(self.status.as_str(), "running" | "stopping" | "finishing")
     }
     fn reserved(&self) -> bool {
-        matches!(
-            self.mode.as_str(),
-            "multi" | "torrent" | "metadata" | "ftp" | "remote"
-        )
+        matches!(self.mode.as_str(), "ftp" | "remote")
     }
     fn idle(&mut self) {
         self.sample = None;
@@ -830,13 +829,34 @@ impl Queue {
         Ok(true)
     }
     pub fn http_budget(&self) -> u32 {
+        self.engine_budget(false)
+    }
+    pub fn engine_budget(&self, aria: bool) -> u32 {
         let (day, time) = local_time();
         let cap = self.prefs.limit_at(day, time);
         // Zero means unlimited to the HTTP worker, even after a cap reduction.
         if cap == 0 {
             0
         } else {
-            self.remaining(cap).max(1)
+            let remaining = self.remaining(cap);
+            let shared = self.jobs.iter().any(|j| {
+                j.active()
+                    && if aria {
+                        j.mode == "http"
+                    } else {
+                        matches!(j.mode.as_str(), "multi" | "torrent" | "metadata")
+                    }
+            });
+            if shared {
+                (if aria {
+                    remaining / 2
+                } else {
+                    remaining.div_ceil(2)
+                })
+                .max(1)
+            } else {
+                remaining.max(1)
+            }
         }
     }
     fn remaining(&self, cap: u32) -> u32 {
@@ -867,7 +887,7 @@ impl Queue {
         let mut active = 0;
         let mut hosts = HashMap::new();
         let mut lanes = HashMap::new();
-        let mut has_http = false;
+        let mut has_live_limit = false;
         let global = self.prefs.limit_at(day, minute);
         let available = self.remaining(global);
         // An external helper's rate cannot be changed after launch. Reserve one
@@ -898,7 +918,8 @@ impl Queue {
                     *hosts.entry(key).or_insert(0) += 1;
                 }
                 *lanes.entry(job.queue.as_str()).or_insert(0usize) += 1;
-                has_http |= job.mode == "http";
+                has_live_limit |=
+                    matches!(job.mode.as_str(), "http" | "multi" | "torrent" | "metadata");
             }
         }
         let eligible = |j: &Job| {
@@ -906,8 +927,9 @@ impl Queue {
                 return false;
             }
             if global > 0
-                && ((j.mode == "http" && available == 0)
-                    || (j.reserved() && available <= u32::from(has_http)))
+                && ((matches!(j.mode.as_str(), "http" | "multi" | "torrent" | "metadata")
+                    && available == 0)
+                    || (j.reserved() && available <= u32::from(has_live_limit)))
             {
                 return false;
             }
@@ -933,7 +955,7 @@ impl Queue {
         j.effective_limit = if j.mode == "stream" {
             0
         } else if j.reserved() && global > 0 {
-            let share = slice.min(available - u32::from(has_http));
+            let share = slice.min(available - u32::from(has_live_limit));
             if j.limit == 0 {
                 share
             } else {
@@ -1369,7 +1391,7 @@ mod tests {
         assert!(q.select_job(1, 1020, 0).is_none());
         assert_eq!(q.jobs[0].stage, "scheduled");
         assert_eq!(q.prefs.limit_at(1, 1020), 40);
-        assert_eq!(q.select_job(1, 540, 0).unwrap().effective_limit, 90);
+        assert_eq!(q.select_job(1, 540, 0).unwrap().effective_limit, 0);
         q.action(0, "pause").unwrap();
         assert!(q.select_job(1, 540, 0).is_none());
         assert_eq!(q.jobs[0].stage, "paused");

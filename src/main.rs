@@ -11,6 +11,7 @@ mod queue;
 mod remote;
 mod server;
 mod tools;
+mod aria;
 mod transfer;
 use queue::*;
 use std::{
@@ -239,6 +240,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            aria::torrent_files,
+            aria::torrent_select,
             snapshot,
             events::snapshot_since,
             add_checked,

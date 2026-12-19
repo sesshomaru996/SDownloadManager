@@ -143,6 +143,41 @@ function stageName(j) {
 function panelValues(items) {
   return items.map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')
 }
+async function torrentFiles(j, panel) {
+  if (panel.childElementCount) return
+  panel.textContent = t('Đang đọc…', 'Loading…')
+  try {
+    const files = await invoke('torrent_files', { id: j.id })
+    if (!files.length) {
+      panel.textContent = t('Đang chờ metadata. Hãy chạy tác vụ để lấy danh sách tệp.', 'Waiting for metadata. Start the job to load the file list.')
+      setTimeout(() => {
+        if (panel.isConnected && modal.open && !panel.hidden) torrentFiles(j, panel)
+      }, 2000)
+      return
+    }
+    const selected = new Set(j.files_selected)
+    panel.innerHTML = '<div style="max-height:36vh;overflow:auto">' + files.map(f =>
+      `<label class="inline"><input type="checkbox" value="${f.index}" ${!selected.size || selected.has(f.index) ? 'checked' : ''}>
+      <span style="overflow-wrap:anywhere">${esc(f.path)}</span><span class="spacer"></span><small>${bytes(f.length)}</small></label>`
+    ).join('') + `</div><button type="button">${labels.save}</button>`
+    const save = panel.querySelector('button')
+    save.onclick = async () => {
+      const indexes = Array.from(panel.querySelectorAll('input:checked'), el => Number(el.value))
+      if (!indexes.length) return toast(t('Chọn ít nhất một tệp', 'Select at least one file'))
+      save.disabled = true
+      try {
+        await invoke('torrent_select', { id: j.id, indexes: indexes.length === files.length ? [] : indexes })
+        toast(t('Đã lưu', 'Saved'))
+      } catch (e) {
+        toast(String(e))
+      } finally {
+        save.disabled = false
+      }
+    }
+  } catch (e) {
+    panel.textContent = String(e)
+  }
+}
 function details(j) {
   const http = j.mode === 'http'
   const lane = data.prefs.queues.find((q) => q.name === j.queue)
@@ -167,6 +202,7 @@ function details(j) {
     </div>
     <div id="liveProgress"></div>
     <div class="switcher">
+      ${j.mode === 'torrent' && j.status !== 'done' ? `<button type="button" aria-pressed="false" aria-controls="torrentFiles">${t('Chọn tệp', 'Select files')}</button>` : ''}
       <button type="button" aria-pressed="true" aria-controls="activity">${icon('chart-no-axes-column')}${t('Hoạt động', 'Activity')}</button>
       ${http ? `<button type="button" aria-pressed="false" aria-controls="blocks">${icon('network')}${t('Khối tải', 'Blocks')}</button>` : ''}
       <button type="button" aria-pressed="false" aria-controls="properties">${icon('info')}${t('Thông tin tệp', 'File information')}</button>
@@ -190,6 +226,7 @@ function details(j) {
             )
       }</small>
     </section>
+    <section id="torrentFiles" hidden></section>
     <section id="blocks" hidden></section>
     <section id="properties" hidden>
       <div class="inline">${field('checksum', 'Checksum', data.prefs.checksums?.[j.token]?.checksum || '', 'text', 'placeholder="sha256:… / sha1:… / md5:…"')}
@@ -219,6 +256,7 @@ function details(j) {
   )
   for (const btn of modal.querySelectorAll('.switcher button'))
     btn.onclick = () => {
+      if (btn.getAttribute('aria-controls') === 'torrentFiles') torrentFiles(j, $('#torrentFiles'))
       for (const b of modal.querySelectorAll('.switcher button')) {
         b.setAttribute('aria-pressed', b === btn)
         document.getElementById(b.getAttribute('aria-controls')).hidden = b !== btn
