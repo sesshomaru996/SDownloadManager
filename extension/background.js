@@ -88,7 +88,12 @@ async function forward(info, item) {
 }
 
 api.runtime.onMessage.addListener((message, sender, reply) => {
-  if (message?.op !== 'media' || sender.id !== api.runtime.id || !sender.tab) return
+  if (sender.id !== api.runtime.id || !sender.tab) return
+  if (message?.op === 'video') {
+    forwardVideo(message, sender).then(ok => reply({ ok }), () => reply({ ok: false }))
+    return true
+  }
+  if (message?.op !== 'media') return
   forward({ linkUrl: message.url, stream: message.stream, stream_video_id: message.stream_video_id,
     stream_audio_id: message.stream_audio_id, pageUrl: sender.url || sender.tab.url })
     .then((ok) => reply({ ok }), () => reply({ ok: false }))
@@ -125,4 +130,56 @@ api.downloads.onDeterminingFilename?.addListener((item, suggest) => {
     () => suggest(),
   )
   return true
+})
+
+function detectedMedia({ url, responseHeaders = [], statusCode }) {
+  const target = webURL(url)
+  if (!target || statusCode < 200 || statusCode >= 300) return false
+  const headers = Object.fromEntries(responseHeaders.map(h => [h.name.toLowerCase(), h.value]))
+  const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+  const path = target.pathname
+  if (/\.(m3u8|mpd)$/i.test(path) || /^application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)$/.test(type)) return true
+  if (/\.(ts|m4s)$/i.test(path) || type === 'video/mp2t') return false
+  const range = headers['content-range']?.match(/bytes (\d+)-(\d+)/i)
+  const length = Number(headers['content-length'] ?? (range ? range[2] - range[1] + 1 : NaN))
+  if ((statusCode === 206 || range) && length < 1048576) return false
+  return /^(video|audio)\//.test(type) || /\.(mp4|webm)$/i.test(path)
+}
+
+async function forwardVideo(message, sender) {
+  const page = webURL(sender.url || sender.tab.url)
+  if (!page) return false
+  const special = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|facebook\.com|instagram\.com|tiktok\.com|twitch\.tv|dailymotion\.com|x\.com|twitter\.com|bilibili\.com)$/i
+  const target = special.test(page.hostname) ? page : webURL(message.src) || page
+  const payload = await nativeMessage(target, { pageUrl: page.href })
+  payload.site_video = true
+  const result = await api.runtime.sendNativeMessage('app.fluxdown.desktop', payload)
+  return decision(result) !== 'error'
+}
+
+// Serialize read-modify-write so a navigation also clears in-flight responses.
+const mediaWrites = new Map()
+function tabMedia(tabId, url, closed = false) {
+  const key = 'media:' + tabId
+  const task = (mediaWrites.get(tabId) || Promise.resolve()).then(async () => {
+    const session = api.storage.session
+    let list = []
+    if (url) {
+      list = [url, ...((await session.get(key))[key] || []).filter(item => item !== url)].slice(0, 30)
+      await session.set({ [key]: list })
+    } else await session.remove(key)
+    if (!closed) await api.action.setBadgeText({ tabId, text: list.length ? String(list.length) : '' })
+  }).catch(() => {}).finally(() => {
+    if (mediaWrites.get(tabId) === task) mediaWrites.delete(tabId)
+  })
+  mediaWrites.set(tabId, task)
+  return task
+}
+
+api.webRequest?.onHeadersReceived.addListener(details => {
+  if (details.tabId >= 0 && detectedMedia(details)) tabMedia(details.tabId, details.url)
+}, { urls: ['http://*/*', 'https://*/*'] }, ['responseHeaders'])
+api.tabs?.onRemoved.addListener(id => tabMedia(id, null, true))
+api.tabs?.onUpdated.addListener((id, change) => {
+  if (change.status === 'loading' || change.url) tabMedia(id)
 })

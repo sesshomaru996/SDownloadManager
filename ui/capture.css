@@ -325,3 +325,22 @@ footer .option span {
 .btns button.primary {
   padding: 0 14px;
 }
+
+.content > * { flex-shrink: 0; }
+#videoStatus { font-size: 13px; overflow-wrap: anywhere; color: var(--danger); }
+#videoStatus.loading { color: var(--muted); }
+#videoStatus.loading::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: probing .8s linear infinite;
+}
+@keyframes probing { to { transform: rotate(360deg); } }
+#install { margin-top: 8px; }
+#videoTitle { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#quality { font-size: 13px; }

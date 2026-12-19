@@ -14,6 +14,7 @@ mod tools;
 mod toast;
 mod aria;
 mod transfer;
+mod ytdlp;
 use queue::*;
 use std::{
     fs,
@@ -260,6 +261,8 @@ fn main() {
             credentials::site_logins,
             post::set_checksum,
             native::native_bridge,
+            ytdlp::probe_video,
+            ytdlp::install_ytdlp,
             native::capture_info,
             native::probe,
             add,

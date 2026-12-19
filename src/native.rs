@@ -23,6 +23,8 @@ const ORIGIN: &str = "chrome-extension://cddendeohfpeakiapfahpcchkfddppjd/";
 struct Request {
     url: String,
     #[serde(default)]
+    site_video: bool,
+    #[serde(default)]
     stream: bool,
     #[serde(default)]
     stream_video_id: Option<u16>,
@@ -380,6 +382,7 @@ pub struct Status {
 
 #[derive(Default)]
 struct Options {
+    ytdlp_format: Option<String>,
     name: Option<String>,
     dir: Option<PathBuf>,
     mode: Option<String>,
@@ -400,7 +403,9 @@ impl Request {
         self.validate()?;
         let headers = self.headers();
         // The capture dialog defaults private requests to adaptive HTTP.
-        let mode = if self.stream && matches!(opts.mode.as_deref(), None | Some("adaptive")) {
+        let mode = if self.site_video {
+            "ytdlp".into()
+        } else if self.stream && matches!(opts.mode.as_deref(), None | Some("adaptive")) {
             "stream".into()
         } else {
             opts.mode.unwrap_or_else(|| if !headers.is_empty() {
@@ -411,7 +416,7 @@ impl Request {
         };
         if !matches!(
             mode.as_str(),
-            "auto" | "adaptive" | "http" | "multi" | "stream" | "torrent"
+            "auto" | "adaptive" | "http" | "multi" | "stream" | "torrent" | "ytdlp"
         ) {
             return Err("Invalid mode".into());
         }
@@ -432,6 +437,7 @@ impl Request {
         }
         Ok(Job {
             source: self.url.clone(),
+            ytdlp_format: opts.ytdlp_format.unwrap_or_default(),
             stream_video_id: self.stream_video_id,
             stream_audio_id: self.stream_audio_id,
             headers,
@@ -458,6 +464,9 @@ fn decide(root: &Path, q: &Shared, op: &str, source: &str, opts: Options) -> Ans
                 let paused = opts.paused;
                 let auto = opts.auto;
                 let job = request.job(&state, opts)?;
+                if job.mode == "ytdlp" && !crate::ytdlp::valid_format(&job.ytdlp_format) {
+                    return Err("Chọn chất lượng trong cửa sổ video / Choose quality in the video window".into());
+                }
                 state.change(|s| {
                     if !s.add(job, paused)? {
                         return Err("Đã có trong hàng đợi / Already in queue".into());
@@ -549,7 +558,7 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
                     continue;
                 }
                 let auto = q.lock().unwrap().prefs.capture_auto_start;
-                if (auto || crate::desktop::is_silent())
+                if !r.site_video && (auto || crate::desktop::is_silent())
                     && decide(
                         &root,
                         &q,
@@ -601,6 +610,14 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
     });
 }
 
+pub(crate) fn video_headers(q: &Shared, id: &str, url: &str) -> Answer<String> {
+    let request = lookup(q, id)?;
+    if request.url != url {
+        return Err("Request expired".into());
+    }
+    Ok(request.headers())
+}
+
 fn lookup(q: &Shared, id: &str) -> Answer<Request> {
     let path = q.lock().unwrap().path.with_file_name("chrome-inbox.json");
     let r = read_list::<Request>(&path)?
@@ -644,7 +661,7 @@ pub fn capture_info(
     let queues: Vec<_> = state.prefs.queues.iter().map(|l| l.name.clone()).collect();
     drop(state);
     Ok(
-        serde_json::json!({"url":r.url,"size":r.size,"mime":r.mime,"referrer":r.referrer,"suggested":!r.filename.is_empty(),
+        serde_json::json!({"url":r.url,"site_video":r.site_video,"size":r.size,"mime":r.mime,"referrer":r.referrer,"suggested":!r.filename.is_empty(),
         "name":job.name,"suggestion":suggestion,"dir":job.dir,"mode":job.mode,"private":!job.headers.is_empty(),"queues":queues,
         "duplicate":duplicate||job.dir.join(&job.name).exists()}),
     )
@@ -709,6 +726,7 @@ fn probe_request(r: Request) -> Answer<serde_json::Value> {
 pub fn native_bridge(
     q: tauri::State<Shared>,
     op: String,
+    ytdlp_format: Option<String>,
     source: Option<String>,
     name: Option<String>,
     dir: Option<PathBuf>,
@@ -751,6 +769,7 @@ pub fn native_bridge(
                 name,
                 dir,
                 mode,
+                ytdlp_format,
                 queue,
                 paused,
                 auto,
@@ -787,6 +806,21 @@ mod tests {
         let path = root.join("queue.json");
         let state = crate::queue::Queue::load(path.clone(), root.clone()).unwrap();
         let q = std::sync::Arc::new(std::sync::Mutex::new(state));
+        let video: Request = serde_json::from_str(
+            r#"{"url":"https://example.org/video.mpd","site_video":true,"headers":"Cookie: secret"}"#,
+        ).unwrap();
+        {
+            let mut state = q.lock().unwrap().clone();
+            let job = video.job(&state, Options {
+                name: Some("demo.mp4".into()),
+                ytdlp_format: Some("137+140".into()),
+                ..Default::default()
+            }).unwrap();
+            assert!(state.add(job, Some(true)).unwrap());
+            assert_eq!(state.jobs[0].mode, "ytdlp");
+            let restored: Job = serde_json::from_value(serde_json::to_value(&state.jobs[0]).unwrap()).unwrap();
+            assert_eq!(restored.ytdlp_format, "137+140");
+        }
         let mut stream: Request = serde_json::from_str(
             r#"{"url":"https://example.org/a.mpd","stream":true,"stream_video_id":2,"stream_audio_id":0,"headers":"Cookie: secret"}"#,
         ).unwrap();

@@ -1127,6 +1127,8 @@ pub fn run(q: &Shared, j: &Job) -> Transfer {
             }
         }
         result?;
+    } else if j.mode == "ytdlp" {
+        crate::ytdlp::download(q, j, &part)?;
     } else {
         external(q, j, &part)?
     }
