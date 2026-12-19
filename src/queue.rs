@@ -973,7 +973,7 @@ impl Queue {
                     if !j.token.bytes().all(|c| c.is_ascii_hexdigit()) || !j.dir.is_absolute() {
                         return Err("Invalid temporary path".into());
                     }
-                    for suffix in ["part", "part.json", "new"] {
+                    for suffix in ["part", "part.json", "part.aria2", "new"] {
                         let path = j
                             .dir
                             .join(format!(".fluxdown-{}-{}.{suffix}", j.id, j.token));

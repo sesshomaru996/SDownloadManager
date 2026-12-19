@@ -344,7 +344,7 @@ function monitor() {
   if (address) {
     address.onclick = async (event) => {
       event.stopPropagation()
-      const source = prompt(t('Cập nhật địa chỉ tải', 'Refresh address'), j.source)?.trim()
+      const source = (await askText({ title: t('Cập nhật địa chỉ tải', 'Refresh address'), label: t('Liên kết mới của cùng tệp', 'New link for the same file'), value: j.source, ok: t('Cập nhật', 'Update') })).value
       if (!source || source === j.source) return
       try {
         let headers = await invoke('headers', { id: j.id })

@@ -748,3 +748,26 @@ aside button[data-count]::after {
   line-height: 1.35;
   color: var(--muted);
 }
+
+dialog.ask {
+  width: min(460px, 94vw);
+}
+dialog.ask .askText {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+dialog.ask label.option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+dialog.ask label.option input {
+  width: auto;
+  margin: 0;
+}
+button.primary.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}

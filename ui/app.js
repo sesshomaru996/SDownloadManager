@@ -782,16 +782,7 @@ document.addEventListener('click', async (e) => {
       case 'remove':
       case 'show': {
         const op = act.replace('All', '')
-        if (
-          op === 'remove' &&
-          !confirm(
-            t(
-              'Xóa tác vụ khỏi danh sách? Tệp trên đĩa được giữ lại.',
-              'Remove task? Files on disk will be kept.',
-            ),
-          )
-        )
-          return
+        // 'remove' is handled by data.js (in-app dialog with the delete-files option).
         const ids = id
           ? [+id]
           : data.jobs

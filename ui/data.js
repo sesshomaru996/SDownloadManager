@@ -33,7 +33,7 @@ function bindDataPage() {
         if (!paths.length) return
         if (command === 'import_settings') {
           if (paths.length !== 1) throw t('Chọn một bản sao.', 'Choose one backup.')
-          if (!confirm(t('Chỉ dùng bản sao tin cậy. Thay cài đặt, kể cả khởi động Windows và tự mở tệp, bỏ thay đổi chưa lưu?', 'Use only trusted backups. Replace settings, including Windows startup and auto-open, and discard unsaved changes?'))) return
+          if (!(await askConfirm({ title: t('Khôi phục cài đặt', 'Restore settings'), message: t('Chỉ dùng bản sao tin cậy. Thay cài đặt, kể cả khởi động Windows và tự mở tệp, bỏ thay đổi chưa lưu?', 'Use only trusted backups. Replace settings, including Windows startup and auto-open, and discard unsaved changes?'), ok: t('Khôi phục', 'Restore'), danger: true })).ok) return
         }
         let added = 0, skipped = 0
         for (const path of paths) {
