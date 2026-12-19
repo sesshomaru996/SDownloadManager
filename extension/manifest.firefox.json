@@ -16,7 +16,14 @@
       "background.js"
     ]
   },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["overlay.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  }],
   "permissions": [
+    "webRequest",
     "activeTab",
     "scripting",
     "clipboardWrite",

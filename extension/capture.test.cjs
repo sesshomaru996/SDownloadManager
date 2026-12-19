@@ -11,6 +11,30 @@ assert.equal(manifest.background.scripts, undefined)
 assert.ok(manifest.permissions.includes('downloads'))
 assert.ok(manifest.permissions.includes('cookies'))
 
+const capture = {
+  window: { __TAURI__: { core: { invoke: () => new Promise(() => {}) } } },
+  document: {
+    documentElement: { classList: { toggle() {} } },
+    querySelector: () => ({}),
+    getElementById: () => ({ setAttribute() {} }),
+  },
+  localStorage: {}, location: { search: '' }, URLSearchParams,
+}
+vm.runInNewContext(read('../ui/capture.js'), capture)
+const formats = [
+  { id: '18', ext: 'mp4', has_audio: true, has_video: true, height: 360, acodec: 'aac' },
+  { id: '140', ext: 'm4a', has_audio: true, acodec: 'mp4a', size: 10 },
+  { id: '137', ext: 'mp4', has_video: true, vcodec: 'avc1', height: 1080, fps: 60, size: 90 },
+]
+const options = capture.videoOptions({ formats, ffmpeg: true })
+assert.equal(options[0].id, '137+140')
+assert.equal(options[0].size, 100)
+assert.match(options[0].text, /1080p60.*MP4.*ghép/)
+assert.match(options.find(o => o.id === '137').text, /chỉ hình/)
+assert.match(options.find(o => o.id === '140').text, /Chỉ âm thanh/)
+assert.equal(capture.videoOptions({ formats, ffmpeg: false })[0].id, '18')
+assert.equal(capture.videoOptions({ formats: [...formats, { id: '248', ext: 'webm', has_video: true, vcodec: 'vp9' }], ffmpeg: true })[0].ext, 'mkv')
+
 let rules = {
   endpoint: 'http://127.0.0.1:54321/' + '0'.repeat(48) + '/',
   types: ['zip'],
@@ -160,6 +184,47 @@ async function test() {
   await ctx.onDownload(video)
   await ctx.onDownload(video)
   assert.equal(sent.length, 9)
+  const base = sent.length
+  for (const file of ['manifest.json', 'manifest.firefox.json']) {
+    const m = JSON.parse(read(file))
+    assert.ok(m.permissions.includes('webRequest'))
+    assert.ok(m.content_scripts.some(s => s.all_frames && s.js.includes('overlay.js')))
+  }
+  const detect = (path, type, size, statusCode = 200) => ctx.detectedMedia({
+    url: 'https://cdn.test/' + path, statusCode,
+    responseHeaders: [{ name: 'Content-Type', value: type }, { name: 'Content-Length', value: size }],
+  })
+  assert.ok(detect('manifest.mpd?x', '', 10, 206))
+  assert.ok(detect('index', 'application/vnd.apple.mpegurl', 10))
+  assert.ok(detect('v', 'Video/MP4; charset=utf8', 2000000))
+  assert.ok(detect('a', 'audio/ogg', 100))
+  assert.ok(detect('clip.webm', '', 2000000))
+  assert.ok(!detect('v.ts', 'video/mp2t', 2000000))
+  assert.ok(!detect('seg.m4s', 'video/mp4', 10000))
+  assert.ok(!detect('part.mp4', '', 10000, 206))
+  await Promise.all(Array.from({ length: 32 }, (_, i) => ctx.tabMedia(5, 'item' + i)))
+  await ctx.tabMedia(5, 'item31')
+  assert.equal(session['media:5'].length, 30)
+  assert.equal(badge, '30')
+  await ctx.tabMedia(5)
+  assert.equal(session['media:5'], undefined)
+  assert.equal(badge, '')
+  for (const [url, src, expected] of [
+    ['https://youtube.com/watch?v=1', video.finalUrl, 'https://youtube.com/watch?v=1'],
+    [video.referrer, video.finalUrl, video.finalUrl],
+    [video.referrer, 'blob:https://page.test/uuid', video.referrer],
+  ]) {
+    await ctx.forwardVideo({ src }, { url })
+    assert.equal(sent.at(-1).url, expected)
+    assert.equal(sent.at(-1).site_video, true)
+  }
+  const eligible = require('./overlay.js')
+  const rect = { left: 0, top: 0, right: 200, bottom: 120, width: 200, height: 120 }
+  const played = { paused: true, played: { length: 1 } }
+  assert.ok(eligible(played, rect, 400, 300))
+  assert.ok(!eligible({ paused: true, played: [] }, rect, 400, 300))
+  assert.ok(!eligible(played, { ...rect, width: 199 }, 400, 300))
+  assert.ok(!eligible(played, { ...rect, top: 300 }, 400, 300))
   assert.equal(actions.length, 4)
 }
 test().catch((e) => {

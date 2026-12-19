@@ -24,6 +24,14 @@
         </div>
       </div>
 
+      <section id="video" hidden>
+        <div id="videoStatus" role="status"></div>
+        <button hidden type="button" id="install" data-en="Download yt-dlp">Tải yt-dlp</button>
+        <label hidden id="qualities">
+          <span id="videoTitle"></span>
+          <select id="quality" aria-label="Chất lượng" data-en-aria="Quality"></select>
+        </label>
+      </section>
       <div id="notice" role="status"></div>
 
       <div class="info-box">
@@ -62,6 +70,7 @@
             <option value="http">HTTP</option>
             <option value="multi">aria2</option>
             <option value="stream">HLS / DASH → MP4</option>
+            <option value="ytdlp">Video · yt-dlp</option>
             <option value="torrent">BitTorrent</option>
           </select>
         </label>

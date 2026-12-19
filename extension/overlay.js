@@ -1,0 +1,94 @@
+(() => {
+  function eligible(video, rect, width, height) {
+    return (!video.paused || video.played.length > 0) && rect.width >= 200 && rect.height >= 120 &&
+      rect.bottom > 0 && rect.right > 0 && rect.left < width && rect.top < height
+  }
+  if (typeof module !== 'undefined') {
+    module.exports = eligible
+    return
+  }
+
+  const api = globalThis.browser || chrome
+  const vi = api.i18n.getUILanguage().startsWith('vi')
+  const label = vi ? '⬇ Tải video' : '⬇ Download video'
+  const items = new Map()
+  let pointer
+
+  function create(video) {
+    const host = document.createElement('div')
+    host.style.cssText = 'all:initial!important;position:fixed!important;z-index:2147483647!important'
+    const button = document.createElement('button')
+    button.style.cssText = 'cursor:pointer;background:#1164ce;color:white;border:1px solid #ffffff55;border-radius:7px;padding:6px 10px;font:600 13px system-ui;box-shadow:0 2px 8px #0005;white-space:nowrap'
+    button.textContent = label
+    button.onclick = async event => {
+      event.stopPropagation()
+      if (!event.isTrusted) return
+      button.disabled = true
+      try {
+        const result = await api.runtime.sendMessage({ op: 'video', pageUrl: location.href, title: document.title, src: video.currentSrc })
+        if (!result?.ok) throw Error()
+        button.textContent = '✓'
+      } catch {
+        button.textContent = vi ? 'Không kết nối được' : 'Cannot connect'
+      }
+      setTimeout(() => { button.textContent = label; button.disabled = false }, 2000)
+    }
+    host.attachShadow({ mode: 'closed' }).append(button)
+    const item = { host, button, last: Date.now() }
+    items.set(video, item)
+    return item
+  }
+
+  function sync() {
+    const visible = new Set()
+    for (const video of document.querySelectorAll('video')) {
+      const r = video.getBoundingClientRect()
+      if (!eligible(video, r, innerWidth, innerHeight) || !video.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+      visible.add(video)
+      const item = items.get(video) || create(video)
+      const { host, button } = item
+      const parent = document.fullscreenElement || document.documentElement
+      if (host.parentNode !== parent) parent.append(host)
+      if (pointer && pointer.clientX >= r.left && pointer.clientX <= r.right &&
+          pointer.clientY >= r.top && pointer.clientY <= r.bottom) item.last = Date.now()
+      const display = Date.now() - item.last < 3200 || button.matches(':focus-visible') ? 'block' : 'none'
+      host.style.setProperty('display', display, 'important')
+      host.style.setProperty('top', Math.max(0, r.top) + 8 + 'px', 'important')
+      host.style.setProperty('right', Math.max(0, innerWidth - r.right) + 8 + 'px', 'important')
+    }
+    if (!document.querySelector('video')) {
+      clearInterval(timer)
+      timer = null
+    }
+    for (const [video, item] of items) {
+      if (!visible.has(video)) { item.host.remove(); items.delete(video) }
+    }
+  }
+
+  let timer, active
+  function enable(enabled) {
+    active = enabled
+    clearInterval(timer)
+    if (enabled) {
+      timer = setInterval(sync, 350)
+      sync()
+    } else {
+      for (const item of items.values()) item.host.remove()
+      items.clear()
+      timer = null
+    }
+  }
+  document.addEventListener('pointermove', e => { pointer = e }, true)
+  document.addEventListener('pointerleave', () => { pointer = null })
+  document.addEventListener('playing', e => {
+    if (!active || e.target.localName !== 'video') return
+    if (!timer) timer = setInterval(sync, 350)
+    const item = items.get(e.target)
+    if (item) item.last = Date.now()
+    sync()
+  }, true)
+  api.storage.local.get({ overlay: true }).then(({ overlay }) => enable(overlay))
+  api.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.overlay) enable(changes.overlay.newValue !== false)
+  })
+})()

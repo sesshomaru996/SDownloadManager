@@ -43,6 +43,8 @@ pub struct Job {
     pub token: String,
     pub proxy_mode: String,
     pub private_headers: bool,
+    #[serde(default)]
+    pub ytdlp_format: String,
     pub stream_video_id: Option<u16>,
     pub stream_audio_id: Option<u16>,
     pub id: u64,
@@ -239,6 +241,8 @@ fn local_time() -> (u16, u16) {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    #[serde(default)]
+    pub ytdlp_path: PathBuf,
     pub checksums: BTreeMap<String, crate::post::Checksum>,
     pub clipboard_watch: bool,
     pub silent: bool,
@@ -286,6 +290,7 @@ impl Default for Preferences {
             resume: false,
             paused: false,
             limit: 0,
+            ytdlp_path: PathBuf::new(),
             mode: "auto".into(),
             dedupe: false,
             per_host: 0,
@@ -704,6 +709,7 @@ impl Queue {
                     }
                 }
                 "ftp" | "ftps" => "ftp",
+                "http" | "https" if j.mode == "ytdlp" => "ytdlp",
                 "http" | "https" if matches!(j.mode.as_str(), "http" | "adaptive" | "multi") => "http",
                 "http" | "https"
                     if j.mode == "stream" || path.ends_with(".m3u8") || path.ends_with(".mpd") =>
@@ -717,8 +723,8 @@ impl Queue {
             .into();
         }
         crate::credentials::apply(&mut j);
-        if j.private_headers && !matches!(j.mode.as_str(), "http" | "stream") {
-            return Err("Custom headers: HTTP or stream only".into());
+        if j.private_headers && !matches!(j.mode.as_str(), "http" | "stream" | "ytdlp") {
+            return Err("Custom headers: HTTP, stream or yt-dlp only".into());
         }
         if j.name.trim().is_empty() {
             j.name = name;
@@ -1005,7 +1011,7 @@ impl Queue {
                     if !j.token.bytes().all(|c| c.is_ascii_hexdigit()) || !j.dir.is_absolute() {
                         return Err("Invalid temporary path".into());
                     }
-                    for suffix in ["part", "part.json", "part.aria2", "new"] {
+                    for suffix in ["part", "ytdlp", "part.json", "part.aria2", "new"] {
                         let path = j
                             .dir
                             .join(format!(".fluxdown-{}-{}.{suffix}", j.id, j.token));
