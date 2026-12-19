@@ -1099,7 +1099,10 @@ pub fn run(q: &Shared, j: &Job) -> Transfer {
     }
     update(q, j.id, |item| {
         item.stage = "saving".into();
-        dest = item.dir.join(&item.name);
+        // An overwrite is staged under a temporary name; keep it until the final rename.
+        if !j.overwrite {
+            dest = item.dir.join(&item.name);
+        }
     })?;
     if dest.exists() {
         return Err("Đích đã tồn tại".into());

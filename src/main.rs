@@ -24,6 +24,67 @@ fn add(q: State<Shared>, jobs: Vec<Job>) -> Answer<usize> {
     q.lock().unwrap().add_batch(jobs)
 }
 #[tauri::command]
+fn add_checked(q: State<Shared>, jobs: Vec<Job>, on_duplicate: String) -> Answer<AddResult> {
+    q.lock().unwrap().checked(jobs, &on_duplicate)
+}
+#[tauri::command]
+fn migrate_rules(q: State<Shared>, rules: Vec<SiteRule>) -> Answer<()> {
+    q.lock().unwrap().change(|s| {
+        for rule in rules {
+            if !s
+                .prefs
+                .site_rules
+                .iter()
+                .any(|r| r.host.eq_ignore_ascii_case(&rule.host))
+            {
+                s.prefs.site_rules.push(rule)
+            }
+        }
+        s.prefs.validate()
+    })
+}
+#[tauri::command]
+fn export_list(q: State<Shared>, kind: String, path: PathBuf) -> Answer<()> {
+    q.lock().unwrap().export_list(&kind, &path)
+}
+#[tauri::command]
+fn import_list(q: State<Shared>, path: PathBuf) -> Answer<AddResult> {
+    q.lock().unwrap().import_list(&path)
+}
+#[tauri::command]
+fn export_settings(q: State<Shared>, app: tauri::AppHandle, path: PathBuf) -> Answer<()> {
+    let prefs = q.lock().unwrap().prefs.clone();
+    let backup = Backup {
+        prefs,
+        desktop: desktop::desktop_settings(app, None).ok(),
+    };
+    fs::write(path, serde_json::to_vec_pretty(&backup).map_err(err)?).map_err(err)
+}
+#[tauri::command]
+fn import_settings(q: State<Shared>, app: tauri::AppHandle, path: PathBuf) -> Answer<()> {
+    let Backup { mut prefs, desktop } =
+        serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+    prefs.shutdown = false;
+    let mut s = q.lock().unwrap();
+    s.validate_prefs(&prefs)?;
+    let previous = s.prefs.clone();
+    s.change(|s| {
+        s.prefs = prefs;
+        s.http_ready = None;
+        Ok(())
+    })?;
+    if let Some(settings) = desktop
+        && let Err(e) = desktop::desktop_settings(app, Some(settings))
+    {
+        s.change(|s| {
+            s.prefs = previous;
+            Ok(())
+        })?;
+        return Err(e);
+    }
+    Ok(())
+}
+#[tauri::command]
 fn reorder(q: State<Shared>, ids: Vec<u64>) -> Answer<()> {
     q.lock().unwrap().change(|s| s.reorder(&ids))
 }
@@ -136,7 +197,8 @@ fn main() {
     }
     tauri::Builder::default()
         .setup(move |app| {
-            let root = app.path().app_local_data_dir()?;
+            let root = data_root()?;
+            remote::portable_config(&root);
             fs::create_dir_all(&root)?;
             let lock = fs::File::options()
                 .create(true)
@@ -165,6 +227,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            add_checked,
+            export_list,
+            import_list,
+            export_settings,
+            import_settings,
+            migrate_rules,
             cancel_shutdown,
             reorder,
             desktop::desktop_settings,

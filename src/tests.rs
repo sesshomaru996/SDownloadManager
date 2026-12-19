@@ -99,6 +99,7 @@ fn priorities_queue_caps_reordering_and_organization() {
     let q = setup();
     let mut s = q.lock().unwrap();
     s.prefs.queues.push(Lane {
+        stop_outside: false,
         name: "Work".into(),
         parallel: 1,
         days: 0,
@@ -148,7 +149,7 @@ fn priorities_queue_caps_reordering_and_organization() {
     assert_eq!(s.next_job().unwrap().id, 4);
     let mut prefs = s.prefs.clone();
     prefs.global_limit = 400;
-    assert!(s.validate_prefs(&prefs).is_err());
+    s.validate_prefs(&prefs).unwrap();
     s.jobs.iter_mut().find(|j| j.id == 3).unwrap().status = "done".into();
     assert_eq!(s.next_job().unwrap().id, 2);
     prefs.queues.clear();
@@ -564,4 +565,122 @@ fn changed_validator_restarts_and_uses_server_name() {
     server.join().unwrap();
     assert_eq!(fs::read(j.dir.join("new file.txt")).unwrap(), b"wxyz");
     fs::remove_dir_all(j.dir).unwrap();
+}
+#[test]
+fn checked_rules_and_cleanup() {
+    let q = setup();
+    let mut s = q.lock().unwrap();
+    let dir = s.dir.clone();
+    s.prefs.site_rules = serde_json::from_str(
+        r#"[
+        {"host":"*","category":"other","limit":2,"proxy":""},
+        {"host":"example.org","category":"docs","limit":7,"proxy":"http://localhost:8080"}
+    ]"#,
+    )
+    .unwrap();
+    let mut j = Job {
+        source: "https://SUB.example.org:443/file#one".into(),
+        dir: dir.clone(),
+        ..Default::default()
+    };
+    s.add_batch(vec![j.clone()]).unwrap();
+    assert_eq!(s.jobs[0].category, "docs");
+    assert_eq!(s.jobs[0].limit, 7);
+    assert_eq!(s.jobs[0].proxy, "http://localhost:8080");
+    s.jobs[0].status = "done".into();
+    j.source = "https://sub.example.org/file#two".into();
+    let result = serde_json::to_value(s.checked(vec![j.clone()], "ask").unwrap()).unwrap();
+    assert_eq!(result["added"], 0);
+    assert_eq!(result["duplicates"][0]["existing_id"], 1);
+    assert_eq!(result["duplicates"][0]["status"], "done");
+    assert_eq!(result["duplicates"][0]["exists_on_disk"], false);
+    fs::write(dir.join("file"), "old").unwrap();
+    s.action(1, "remove").unwrap();
+    assert_eq!(s.checked(vec![j.clone()], "skip").unwrap().added, 0);
+    j.source = "https://notexample.org/file".into();
+    j.limit = 5;
+    s.checked(vec![j.clone()], "rename").unwrap();
+    assert_eq!(s.jobs[0].name, "file (1)");
+    assert_eq!(s.jobs[0].category, "other");
+    assert_eq!(s.jobs[0].limit, 5);
+    let part = dir.join(format!(".fluxdown-2-{}.part", s.jobs[0].token));
+    let side = part.with_extension("part.json");
+    fs::write(&part, "").unwrap();
+    fs::write(&side, "").unwrap();
+    s.action(2, "remove").unwrap();
+    assert!(!part.exists() && !side.exists());
+    s.checked(vec![j], "overwrite").unwrap();
+    assert!(s.jobs[0].overwrite);
+    assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "old");
+    s.prefs.limit = 10;
+    s.add(
+        Job {
+            dir: dir.clone(),
+            source: "https://example.org/other".into(),
+            limit: 10,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(s.jobs[0].limit, 7);
+    s.checked(
+        vec![Job {
+            dir: dir.clone(),
+            source: "https://example.org/custom".into(),
+            category: "custom".into(),
+            proxy: "http://localhost:99".into(),
+            explicit_limit: true,
+            limit: 10,
+            ..Default::default()
+        }],
+        "ask",
+    )
+    .unwrap();
+    assert_eq!(s.jobs[0].limit, 10);
+    assert_eq!(s.jobs[0].proxy, "http://localhost:99");
+    assert_eq!(s.jobs[0].category, "custom");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn overwrite_only_after_success() {
+    let q = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source = format!("http://{}/original", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        for response in ["404 Not Found", "200 OK"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut bytes = [0; 4096];
+            assert!(socket.read(&mut bytes).unwrap() > 0);
+            write!(
+                socket,
+                "HTTP/1.1 {response}\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew"
+            )
+            .unwrap();
+        }
+    });
+    let mut s = q.lock().unwrap();
+    let dir = s.dir.clone();
+    let path = dir.join("original");
+    fs::write(&path, "old").unwrap();
+    s.checked(
+        vec![Job {
+            source,
+            dir: dir.clone(),
+            mode: "http".into(),
+            ..Default::default()
+        }],
+        "overwrite",
+    )
+    .unwrap();
+    s.jobs[0].status = "running".into();
+    let job = s.jobs[0].clone();
+    drop(s);
+    assert!(run_job(&q, &job).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    run_job(&q, &job).unwrap();
+    worker.join().unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "new");
+    fs::remove_dir_all(dir).unwrap()
 }

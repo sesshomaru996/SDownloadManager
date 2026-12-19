@@ -1,4 +1,5 @@
 async function settings() {
+  await migrateRules()
   const desktop = await invoke('desktop_settings')
   if (document.querySelector('dialog[open]')) return
   const p = data.prefs
@@ -9,6 +10,7 @@ async function settings() {
     network: ['network', t('Băng thông', 'Bandwidth')],
     windows: ['layout-grid', 'Windows'],
     rules: ['list-filter', t('Quy tắc theo trang', 'Site rules')],
+    dataPage: ['folder-open', t('Dữ liệu', 'Data')],
     integration: ['globe', t('Kết nối', 'Integration')],
   }
   const number = (key, label, value, max, min = 0) =>
@@ -60,12 +62,16 @@ async function settings() {
           </div>
           ${toggle('paused', t('Tạm dừng ngay khi thêm tải xuống', 'Start new downloads paused'))}
           ${toggle('resume', t('Khi mở lại, tiếp tục tải các mục đang chạy hoặc chờ', 'Resume active and queued downloads on launch'))}
-          ${toggle('dedupe', t('Bỏ qua URL trùng trong cùng thư mục nếu chưa tải xong', 'Skip unfinished duplicates with the same URL and folder'))}
+          ${toggle('dedupe', t('Tự bỏ qua URL hoặc tệp trùng khi thêm tự động', 'Skip duplicate URLs or files on automatic additions'))}
         </section>
         <section id="network" hidden>
           <h3>${t('Giới hạn băng thông', 'Bandwidth limit')}</h3>
           ${number('global_limit', t('Tổng KB/s · 0 = không giới hạn', 'Combined KB/s · 0 = unlimited'), p.global_limit, 4294967295)}
-          <p>${t('HTTP chia sẻ băng thông còn lại. aria2, FTP và rclone nhận hạn mức khi bắt đầu; hãy tạm dừng các tác vụ này trước khi đổi tổng. Không giới hạn FFmpeg và tải lên.', 'HTTP shares the remaining budget. Pause aria2, FTP and rclone downloads before changing the cap; their share is set at launch. Excludes FFmpeg and uploads.')}</p>
+          <p>${t('HTTP áp dụng ngay. aria2, FTP và rclone chỉ nhận mức mới khi bắt đầu tác vụ tiếp theo. Không giới hạn FFmpeg và tải lên.', 'HTTP updates immediately. For aria2, FTP and rclone the new cap applies at the next launch. Excludes FFmpeg and uploads.')}</p>
+          <h3>${t('Tốc độ theo giờ', 'Scheduled limits')}</h3>
+          <p>${t('Dùng khung khớp đầu tiên theo giờ máy. Không chọn ngày = mỗi ngày. Ngoài lịch dùng mức tổng.', 'First matching local window wins. No days = daily. Otherwise the combined cap applies.')}</p>
+          <div id="speedWindows"></div>
+          <button type="button" id="newSpeed">${icon('plus')}${t('Thêm khung giờ', 'Add window')}</button>
           <h3>${t('Tự động thử lại', 'Automatic retries')}</h3>
           <div class="grid">
             ${number('retries', t('Số lần · 0 = tắt', 'Attempts · 0 = off'), p.retries, 10)}
@@ -75,7 +81,7 @@ async function settings() {
         </section>
         <section id="schedule" hidden>
           <h3>${t('Hàng đợi và lịch tải', 'Queues and schedules')}</h3>
-          <p>${t('Chọn ngày cho phép bắt đầu tải theo giờ máy tính. Không chọn ngày = luôn chạy. Giờ bắt đầu bằng giờ kết thúc = cả ngày. Không dừng tác vụ đang chạy.', 'Select permitted start days in local time. No days = always. Equal times = all day. Existing transfers continue.')}</p>
+          <p>${t('Chọn ngày cho phép bắt đầu tải theo giờ máy tính. Không chọn ngày = luôn chạy. Giờ bắt đầu bằng giờ kết thúc = cả ngày. Bật tạm dừng để tự tiếp tục vào khung giờ sau.', 'Select permitted start days in local time. No days = always. Equal times = all day. Enable pausing to resume automatically in the next window.')}</p>
           <div id="lanes"></div>
           <button type="button" id="newQueue">${icon('plus')}${t('Thêm hàng đợi', 'Add queue')}</button>
         </section>
@@ -95,10 +101,11 @@ async function settings() {
         </section>
         <section id="rules" hidden>
           <h3>${pages.rules[1]}</h3>
-          <p>${t('Khi thêm thủ công, dùng quy tắc khớp đầu tiên. Đặt * cuối danh sách để áp dụng cho các trang còn lại. Không lưu mật khẩu ở đây.', 'Manual downloads use the first match. Use * last for remaining sites. Do not store passwords here.')}</p>
+          <p>${t('Mọi nguồn dùng quy tắc đầu tiên khớp tên miền hoặc miền con. Dùng * làm mặc định. Không lưu mật khẩu ở đây.', 'All sources use the first matching domain or subdomain. Use * as fallback. Do not store passwords here.')}</p>
           <div id="ruleRows"></div>
           <button type="button" id="newRule">${icon('plus')}${t('Thêm quy tắc', 'Add rule')}</button>
         </section>
+        ${dataPage()}
         <section id="integration" hidden>
           <h3>Google Chrome</h3>
           ${number('capture_min_size', t('Kích thước tối thiểu (KB)', 'Minimum capture size (KB)'), p.capture_min_size, Number.MAX_SAFE_INTEGER)}
@@ -122,7 +129,7 @@ async function settings() {
       const rules = Array.from(modal.querySelectorAll('.siteRule'), (row) =>
         Array.from(row.querySelectorAll('input'), (input) => input.value.trim()).join(' | '),
       ).join('\n')
-      readRules(rules)
+      const site_rules = readRules(rules)
       const extensions = id => val(id).toLowerCase().split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean).join(',')
       const prefs = {
         capture_min_size: +val('capture_min_size'),
@@ -141,6 +148,8 @@ async function settings() {
         organize: $('#organize').checked,
         retries: +val('retries'),
         retry_delay: +val('retry_delay'),
+        site_rules,
+        speed_schedule: Array.from(modal.querySelectorAll('#speedWindows fieldset'), readLane),
         global_limit: +val('global_limit'),
         queues: Array.from(modal.querySelectorAll('#lanes fieldset'), readLane),
       }
@@ -150,7 +159,6 @@ async function settings() {
       if (Object.keys(next).some((key) => desktop[key] !== next[key])) {
         await invoke('desktop_settings', { settings: next })
       }
-      localStorage.rules = rules
       localStorage.theme = val('theme')
       document.documentElement.classList.toggle('dark', val('theme') === 'dark')
       localStorage.lang = val('lang')
@@ -170,8 +178,11 @@ async function settings() {
   }
   for (const item of modal.querySelectorAll('[data-page]')) item.onclick = () => show(item.dataset.page)
   show('general')
+  bindDataPage()
+  p.speed_schedule.forEach(w => addLane(w, true))
+  $('#newSpeed').onclick = () => addLane({}, true).querySelector('input').focus()
   addLane(p.queues.find((q) => !q.name) || { name: '' })
-  p.queues.filter((q) => q.name).forEach(addLane)
+  p.queues.filter((q) => q.name).forEach(l => addLane(l))
   $('#newQueue').onclick = () => addLane().querySelector('input').focus()
   const bridge = $('#bridge'),
     note = $('#bridgeStatus')
@@ -216,19 +227,20 @@ async function settings() {
     $('#ruleRows').append(row)
     return row
   }
-  readRules(localStorage.rules || '').forEach(addRule)
+  p.site_rules.forEach(addRule)
   $('#newRule').onclick = () => addRule().querySelector('input').focus()
 }
 
-function addLane(lane = {}) {
-  const fixed = lane.name === ''
+function addLane(lane = {}, speed = false) {
+  const fixed = !speed && lane.name === ''
   const row = document.createElement('fieldset')
+  if (speed) row.style.cssText = 'margin:10px 0;padding:8px 12px;border:1px solid var(--line);border-radius:12px;min-width:0'
   const days = en ? ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] : ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
   row.innerHTML = `
     <div class="inline">
-      <label>${t('Hàng đợi', 'Queue')}<input name="lane" maxlength="64" ${fixed ? 'readonly' : 'required pattern=".*\\S.*"'} value="${esc(fixed ? queueLabel('') : lane.name)}"></label>
-      <label>${t('Đồng thời · 0 = ∞', 'Concurrent · 0 = ∞')}<input name="parallel" type="number" min="0" max="128" required value="${lane.parallel || 0}"></label>
-      ${fixed ? '' : `<button type="button" class="icon" aria-label="${t('Xóa hàng đợi', 'Delete queue')}">${icon('trash-2')}</button>`}
+      ${speed ? `<label>KB/s<input name="limit" type="number" min="0" max="4294967295" required value="${lane.limit || 0}"></label>` : `<label>${t('Hàng đợi', 'Queue')}<input name="lane" maxlength="64" ${fixed ? 'readonly' : 'required pattern=".*\\S.*"'} value="${esc(fixed ? queueLabel('') : lane.name)}"></label>
+      <label>${t('Đồng thời · 0 = ∞', 'Concurrent · 0 = ∞')}<input name="parallel" type="number" min="0" max="128" required value="${lane.parallel || 0}"></label>`}
+      ${fixed ? '' : `<button type="button" class="icon" style="margin-left:auto;align-self:end" aria-label="${speed ? t('Xóa khung giờ', 'Delete window') : t('Xóa hàng đợi', 'Delete queue')}">${icon('trash-2')}</button>`}
     </div>
     <div class="week">${days
       .map((day, index) => {
@@ -237,20 +249,25 @@ function addLane(lane = {}) {
       })
       .join('')}</div>
     <div class="grid">
-      <label>${t('Bắt đầu', 'Start')}<input name="start" required type="time" value="${esc(lane.start || '00:00')}"></label>
-      <label>${t('Kết thúc', 'End')}<input name="end" required type="time" value="${esc(lane.end || '00:00')}"></label>
+      <label>${t('Bắt đầu', 'Start')}<input name="start" required type="time" value="${esc(lane.from || lane.start || '00:00')}"></label>
+      <label>${t('Kết thúc', 'End')}<input name="end" required type="time" value="${esc(lane.to || lane.end || '00:00')}"></label>
     </div>`
   if (!fixed) row.querySelector('button').onclick = () => row.remove()
-  $('#lanes').append(row)
+  if (!speed) row.insertAdjacentHTML('beforeend', `<label class="option"><input type="checkbox" name="stopOutside" ${lane.stop_outside ? 'checked' : ''}>${t('Tạm dừng ngoài khung giờ', 'Pause outside schedule')}</label>`)
+  const container = $(speed ? '#speedWindows' : '#lanes')
+  container.append(row)
   return row
 }
 function readLane(row) {
-  const { lane, parallel, start, end } = row.elements
+  const { lane, parallel, start, end, limit, stopOutside } = row.elements
+  const days = Array.from(row.querySelectorAll('.week :checked')).reduce((mask, day) => mask | Number(day.value), 0)
+  if (limit) return { days, from: start.value, to: end.value, limit: +limit.value }
   return {
     name: lane.readOnly ? '' : lane.value.trim(),
     parallel: +parallel.value,
     start: start.value,
     end: end.value,
-    days: Array.from(row.querySelectorAll(':checked')).reduce((mask, day) => mask | Number(day.value), 0),
+    stop_outside: stopOutside.checked,
+    days,
   }
 }

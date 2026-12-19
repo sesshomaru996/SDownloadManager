@@ -520,7 +520,8 @@ function addDialog(j) {
         priority: +val('priority'),
         mode: selectedMode,
         dir: j?.dir || val('dir'),
-        limit: val('limit') ? +val('limit') : data.prefs.limit,
+        limit: val('limit') ? +val('limit') : j ? data.prefs.limit : 0,
+        explicit_limit: !!val('limit'),
         upload: +val('upload'),
         seed: +val('seed'),
         proxy: val('proxy'),
@@ -531,26 +532,7 @@ function addDialog(j) {
       }))
       if (j) await invoke('edit', { job: jobs[0] })
       else {
-        const rules = readRules(localStorage.rules || '')
-        for (const job of jobs) {
-          let host
-          try {
-            host = new URL(job.source).hostname
-          } catch {
-            continue
-          }
-          const rule = rules.find((r) => r.host === host || r.host === '*')
-          if (rule) {
-            job.category ||= rule.category
-            job.proxy ||= rule.proxy
-          }
-          if (!val('limit') && rule) job.limit = rule.limit
-        }
-        const skipped = await invoke('add', { jobs })
-        if (skipped) {
-          modal.close()
-          toast(t('Đã bỏ qua liên kết trùng: ', 'Skipped duplicates: ') + skipped)
-        }
+        await addWithDuplicates(jobs)
         filter = 'all'
         $('#search').value = ''
         $('#category').value = ''

@@ -3,6 +3,13 @@ use crate::transfer::{command, remote};
 use serde::Deserialize;
 use std::{io::Write, process::Stdio, sync::Mutex};
 
+pub fn portable_config(root: &std::path::Path) {
+    if root.ends_with("data") {
+        // Windows: all rclone children, including transfers, inherit this path.
+        unsafe { std::env::set_var("RCLONE_CONFIG", root.join("rclone.conf")) };
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Connection {
     name: String,
