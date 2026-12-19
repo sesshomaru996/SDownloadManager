@@ -424,9 +424,12 @@ function addDialog(j) {
       esc(j?.source) +
       '</textarea></label>' +
       (!j
-        ? '<div class="inline">' +
+        ? '<div id="torrentList" class="chips" hidden></div>' +
+          '<label for="mode">' +
+          t('Giao thức', 'Protocol') +
+          '</label><div class="inline">' +
           button('torrent', 'file', t('Chọn .torrent', 'Choose .torrent')) +
-          '<select aria-label="Protocol" id="mode">' +
+          '<select id="mode">' +
           Object.entries(modes)
             .map(([k, v]) => '<option value="' + k + '">' + v + '</option>')
             .join('') +
@@ -538,7 +541,91 @@ function addDialog(j) {
       t('Luân phiên theo tác vụ', 'Round robin by task') +
       '</option></select></label>',
   )
-  if (!j) $('#mode').value = data.prefs.mode
+  if (!j) {
+    const urls = $('#urls'),
+      mode = $('#mode'),
+      chips = $('#torrentList'),
+      picked = new Set()
+    let autoTorrent = false
+    mode.value = data.prefs.mode
+    mode.onchange = () => {
+      autoTorrent = false
+    }
+    const isTorrentFile = (s) => picked.has(s) || /\.torrent(?:$|[?#])/i.test(s)
+    const isTorrentOrMagnet = (s) =>
+      isTorrentFile(s) || /^magnet:/i.test(s) || /^[0-9a-f]{40}$/i.test(s)
+    const baseName = (s) => {
+      const clean = /^https?:/i.test(s) ? s.split(/[?#]/)[0] : s
+      const part = clean.split(/[\\/]/).pop() || s
+      if (!/^https?:/i.test(s)) return part
+      try {
+        return decodeURIComponent(part)
+      } catch {
+        return part
+      }
+    }
+    const syncUrls = () => {
+      const lines = urls.value.split(/\r?\n/)
+      const items = []
+      lines.forEach((raw, idx) => {
+        const line = raw.trim()
+        if (line && isTorrentFile(line)) items.push({ line, idx, name: baseName(line) })
+      })
+      chips.hidden = !items.length
+      chips.innerHTML = items
+        .map(
+          (it) =>
+            '<span class="chip" title="' +
+            esc(it.line) +
+            '">' +
+            icon('file') +
+            '<span>' +
+            esc(it.name) +
+            '</span><button type="button" data-rm="' +
+            it.idx +
+            '" aria-label="' +
+            esc(t('Bỏ ', 'Remove ') + it.name) +
+            '" title="' +
+            esc(t('Bỏ tệp', 'Remove file')) +
+            '">' +
+            icon('x') +
+            '</button></span>',
+        )
+        .join('')
+      const active = lines.map((x) => x.trim()).filter(Boolean)
+      const allTorrent = active.length > 0 && active.every(isTorrentOrMagnet)
+      if (allTorrent && mode.value === 'auto') {
+        mode.value = 'torrent'
+        autoTorrent = true
+      } else if (!allTorrent && autoTorrent && mode.value === 'torrent') {
+        mode.value = data.prefs.mode
+        autoTorrent = false
+      }
+    }
+    urls.addEventListener('input', syncUrls)
+    urls._addTorrents = (paths) => {
+      const existing = new Set(
+        urls.value
+          .split(/\r?\n/)
+          .map((x) => x.trim())
+          .filter(Boolean),
+      )
+      const added = paths.map((p) => p.trim()).filter((p) => p && !existing.has(p))
+      paths.forEach((p) => picked.add(p.trim()))
+      if (added.length) urls.value = [urls.value.trim(), ...added].filter(Boolean).join('\n')
+      syncUrls()
+    }
+    chips.onclick = (e) => {
+      const btn = e.target.closest('button[data-rm]')
+      if (!btn) return
+      const idx = +btn.dataset.rm
+      const lines = urls.value.split(/\r?\n/)
+      lines.splice(idx, 1)
+      urls.value = lines.join('\n').trim()
+      syncUrls()
+    }
+    syncUrls()
+  }
   $('#proxyMode').value = j?.proxy_mode || 'always'
   $('#urls').focus()
 }
@@ -616,6 +703,7 @@ document.addEventListener('click', async (e) => {
         const paths = await invoke('pick', { kind: act === 'browse' ? 'folder' : 'files' })
         if (paths.length) {
           if (act === 'browse') $('#dir').value = paths[0]
+          else if ($('#urls')._addTorrents) $('#urls')._addTorrents(paths)
           else $('#urls').value = [$('#urls').value, ...paths].filter(Boolean).join('\n')
         }
         break
