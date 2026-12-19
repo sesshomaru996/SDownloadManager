@@ -262,9 +262,13 @@ pub fn open_download(path: &Path) -> Answer<()> {
 }
 
 pub fn completed(name: &str) {
+    notify(name, false)
+}
+
+pub fn notify(name: &str, capture: bool) {
     let Some(app) = APP.get() else { return };
     let settings = *app.state::<Mutex<Settings>>().lock().unwrap();
-    if !settings.notify {
+    if !capture && !settings.notify {
         return;
     }
     let body = wide(name);
@@ -277,7 +281,9 @@ pub fn completed(name: &str) {
                     guidItem: GUID::from_u128(*guid),
                     uFlags: NIF_GUID | NIF_INFO,
                     dwInfoFlags: NIIF_INFO,
-                    szInfoTitle: wide(if settings.english {
+                    szInfoTitle: wide(if capture {
+                        "S Download Manager"
+                    } else if settings.english {
                         "S Download Manager · Transfer complete"
                     } else {
                         "S Download Manager · Đã hoàn tất"
