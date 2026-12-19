@@ -367,6 +367,7 @@ function monitor() {
       ? action('up', 'arrow-up', t('Đưa lên', 'Move up'), 'icon') +
         action('down', 'arrow-down', t('Đưa xuống', 'Move down'), 'icon')
       : '') +
+    (j.status === 'done' ? action('open', 'file') : '') +
     action('show', 'folder-open') +
     (['paused', 'error'].includes(j.status)
       ? (j.mode === 'http'

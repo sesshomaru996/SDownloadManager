@@ -37,6 +37,7 @@ const labels = {
   pause: t('Tạm dừng', 'Pause'),
   resume: t('Tiếp tục', 'Resume'),
   show: t('Mở thư mục', 'Show folder'),
+  open: t('Mở tệp', 'Open file'),
   remove: t('Xóa khỏi danh sách', 'Remove from list'),
   settings: t('Cài đặt', 'Settings'),
   tools: t('Công cụ', 'Tools'),
@@ -219,7 +220,7 @@ function row(j) {
     (running
       ? action('pause', 'pause')
       : j.status === 'done'
-        ? action('show', 'folder-open')
+        ? action('open', 'file') + action('show', 'folder-open')
         : j.status === 'stopping'
           ? ''
           : action('resume', 'play')) +
@@ -822,6 +823,7 @@ document.addEventListener('click', async (e) => {
       case 'pause':
       case 'resume':
       case 'remove':
+      case 'open':
       case 'show': {
         const op = act.replace('All', '')
         // 'remove' is handled by data.js (in-app dialog with the delete-files option).

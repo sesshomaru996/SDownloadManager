@@ -98,6 +98,14 @@ fn reorder(q: State<Shared>, ids: Vec<u64>) -> Answer<()> {
 #[tauri::command]
 fn control(q: State<Shared>, ids: Vec<u64>, op: String) -> Answer<()> {
     let mut s = q.lock().unwrap();
+    if op == "open" {
+        let j = s
+            .jobs
+            .iter()
+            .find(|j| ids.contains(&j.id) && j.status == "done")
+            .ok_or("Missing")?;
+        return desktop::open_download(&j.dir.join(&j.name));
+    }
     if op == "show" {
         let j = s
             .jobs
