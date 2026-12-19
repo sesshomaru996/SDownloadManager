@@ -2,3 +2,4 @@
 *.log
 /gen
 /.playwright-mcp
+/.ai-tasks
