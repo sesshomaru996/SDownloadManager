@@ -5,7 +5,7 @@ use std::os::windows::{
 };
 use windows_sys::Win32::{Storage::FileSystem::MoveFileW, System::JobObjects::*};
 
-fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
+pub(crate) fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
     // Kill transfer helpers when the desktop process exits, including abnormal exits.
     unsafe {
         let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -30,7 +30,7 @@ fn guard(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
 }
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Seek, Write},
+    io::{Read, Seek, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -87,7 +87,7 @@ pub fn remote(s: &str) -> Answer<()> {
     }
     Ok(())
 }
-fn update(q: &Shared, id: u64, f: impl FnOnce(&mut Job)) -> Answer<()> {
+pub(crate) fn update(q: &Shared, id: u64, f: impl FnOnce(&mut Job)) -> Answer<()> {
     let mut s = q.lock().unwrap();
     let j = s.jobs.iter_mut().find(|j| j.id == id).ok_or("Removed")?;
     if !matches!(j.status.as_str(), "running" | "finishing") {
@@ -790,89 +790,14 @@ fn folder_size(path: &Path) -> u64 {
         .map(|e| folder_size(&e.path()))
         .sum()
 }
-#[derive(Clone, Copy)]
-struct Progress {
-    bytes: u64,
-    total: u64,
-    connections: u32,
-    speed: u64,
-}
-fn aria_progress(line: &str) -> Option<Progress> {
-    let mut fields = line
-        .trim()
-        .strip_prefix("[#")?
-        .trim_end_matches(']')
-        .split_whitespace();
-    let gid = fields.next()?;
-    if !gid.bytes().all(|n| n.is_ascii_hexdigit()) {
-        return None;
-    }
-    let (n, total) = fields.next()?.split_once("B/")?;
-    let connections = fields.find_map(|f| f.strip_prefix("CN:"))?;
-    let speed = fields.find_map(|f| f.strip_prefix("DL:"))?;
-    Some(Progress {
-        bytes: n.parse().ok()?,
-        total: total.split_once('B')?.0.parse().ok()?,
-        connections: connections.parse().ok()?,
-        speed: speed.strip_suffix('B')?.parse().ok()?,
-    })
-}
 fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
     let limit = if j.effective_limit == 0 {
         j.limit
     } else {
         j.effective_limit
     };
-    let aria = matches!(j.mode.as_str(), "multi" | "torrent" | "metadata");
-    let aria_command = || {
-        let mut cmd = command("aria2c");
-        cmd.args([
-            "--human-readable=false",
-            "--enable-color=false",
-            "--show-console-readout=true",
-            "--truncate-console-readout=false",
-            "--summary-interval=1",
-            "--console-log-level=warn",
-            "--max-tries=1",
-        ])
-        .arg(format!("--max-overall-download-limit={limit}K"));
-        cmd
-    };
     let mut cmd = match j.mode.as_str() {
-        "multi" => {
-            let connections = q.lock().unwrap().prefs.connections;
-            let mut c = aria_command();
-            c.args([
-                "--no-conf",
-                "--file-allocation=none",
-                "--allow-overwrite=false",
-                "--auto-file-renaming=false",
-                "--follow-torrent=false",
-                "--follow-metalink=false",
-                "--continue=true",
-                &format!("-x{connections}"),
-                &format!("-s{connections}"),
-                "-k1M",
-                "-d",
-            ])
-            .arg(&j.dir)
-            .arg("-o")
-            .arg(part.file_name().unwrap());
-            if !j.proxy.is_empty() {
-                c.arg(format!("--all-proxy={}", j.proxy));
-            }
-            c.arg("--").arg(&j.source);
-            for mirror in &j.mirrors {
-                if !matches!(
-                    url::Url::parse(mirror).map_err(err)?.scheme(),
-                    "http" | "https"
-                ) {
-                    return Err("Invalid HTTP mirror".into());
-                }
-                c.arg(mirror);
-            }
-            c
-        }
+        "multi" | "torrent" | "metadata" => return crate::aria::run(q, j, part),
         "ftp" => {
             let mut c = command("curl");
             c.args([
@@ -911,32 +836,6 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
             .arg(part);
             c
         }
-        "torrent" | "metadata" => {
-            let mut c = aria_command();
-            c.args([
-                "--no-conf",
-                "--file-allocation=none",
-                "--allow-overwrite=false",
-                "--auto-file-renaming=false",
-                "--bt-save-metadata=true",
-                "--follow-torrent=true",
-                "--continue=true",
-            ])
-            .arg(format!("--dir={}", part.display()))
-            .arg(format!("--seed-time={}", j.seed))
-            .arg(format!("--max-upload-limit={}K", j.upload));
-            if !j.trackers.is_empty() {
-                c.arg(format!("--bt-tracker={}", j.trackers));
-            }
-            if j.mode == "metadata" {
-                c.arg("--bt-metadata-only=true");
-            }
-            if !j.proxy.is_empty() {
-                c.arg(format!("--all-proxy={}", j.proxy));
-            }
-            c.arg("--").arg(&j.source);
-            c
-        }
         "remote" | "upload" => {
             remote(&j.source)?;
             let mut c = command("rclone");
@@ -963,7 +862,7 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         } else {
             Stdio::null()
         })
-        .stdout(if aria { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
@@ -972,19 +871,6 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         let _ = child.wait();
         err(e)
     })?;
-    let progress = std::sync::Arc::new(std::sync::Mutex::new(None));
-    if let Some(out) = child.stdout.take() {
-        let progress = progress.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
-                for row in line.split(|b| *b == b'\r') {
-                    if let Some(data) = std::str::from_utf8(row).ok().and_then(aria_progress) {
-                        *progress.lock().unwrap() = Some(data);
-                    }
-                }
-            }
-        });
-    }
     let mut io_time = Instant::now();
     let mut io_bytes = 0u64;
     let mut meter = Meter {
@@ -1010,7 +896,6 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                 &mut io,
             )
         } != 0;
-        let stats = *progress.lock().unwrap();
         let ok = update(q, j.id, |item| {
             if item.status == "finishing" {
                 item.stage = "saving".into();
@@ -1027,16 +912,8 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                     io_time = Instant::now();
                 }
             }
-            if let Some(data) = stats {
-                item.bytes = data.bytes;
-                item.total = data.total;
-                item.connections = data.connections;
-                item.speed = data.speed;
-                item.peak_speed = item.peak_speed.max(data.speed);
-            }
         });
-        // A partially populated sparse file may already have the final length.
-        let measure = j.mode != "upload" && (!aria || status.is_some_and(|s| s.success()));
+        let measure = j.mode != "upload";
         if ok.is_err() || (measure && meter.tick(q, j.id, folder_size(part)).is_err()) {
             let _ = child.kill();
             let _ = child.wait();
@@ -1048,8 +925,7 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
             } else {
                 let msg = format!("{program}: {s}");
                 match (j.mode.as_str(), s.code()) {
-                    ("multi" | "torrent" | "metadata", Some(2 | 5 | 6 | 19 | 29))
-                    | ("ftp", Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56))
+                    ("ftp", Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56))
                     | ("remote", Some(5)) => Err(Failure::Retry(msg)),
                     _ => Err(Failure::Stop(msg)),
                 }
@@ -1118,7 +994,7 @@ pub fn run(q: &Shared, j: &Job) -> Transfer {
     Ok(())
 }
 #[test]
-fn retryable_errors_and_aria_metrics() {
+fn retryable_errors() {
     assert!(matches!(
         request_error(ureq::Error::StatusCode(503)),
         Failure::Retry(_)
@@ -1127,12 +1003,6 @@ fn retryable_errors_and_aria_metrics() {
         request_error(ureq::Error::StatusCode(401)),
         Failure::Stop(_)
     ));
-    let p = aria_progress("[#001e0a 327680B/1048576B(31%) CN:1 DL:330655B ETA:2s]").unwrap();
-    assert_eq!(
-        (p.bytes, p.total, p.connections, p.speed),
-        (327680, 1048576, 1, 330655)
-    );
-    assert!(aria_progress("FILE: foo").is_none());
 }
 #[test]
 fn proxy_modes() {

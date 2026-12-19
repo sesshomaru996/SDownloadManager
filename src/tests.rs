@@ -23,6 +23,33 @@ fn enqueue(q: &Shared, source: String) -> Job {
     s.jobs[0].clone()
 }
 #[test]
+fn torrent_selection_migrates_and_persists() {
+    let q = setup();
+    let mut s = q.lock().unwrap();
+    s.jobs.push(Job {
+        id: 1,
+        mode: "torrent".into(),
+        ..Default::default()
+    });
+    let mut legacy = serde_json::to_value(&*s).unwrap();
+    legacy["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("files_selected");
+    fs::write(&s.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let load = || Queue::load(s.path.clone(), s.dir.clone()).unwrap();
+    let mut restored = load();
+    assert!(restored.jobs[0].files_selected.is_empty());
+    restored
+        .change(|state| {
+            state.jobs[0].files_selected = vec![1, 3];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(load().jobs[0].files_selected, [1, 3]);
+    fs::remove_dir_all(&s.dir).unwrap();
+}
+#[test]
 fn range_and_safety() {
     let q = setup();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -143,9 +170,10 @@ fn priorities_queue_caps_reordering_and_organization() {
     s.reorder(&[2, 1]).unwrap();
     let next = s.next_job().unwrap();
     assert_eq!(next.id, 3);
-    assert_eq!(next.effective_limit, 100);
+    assert_eq!(next.effective_limit, 0);
     next.status = "running".into();
-    assert_eq!(s.http_budget(), 200);
+    assert_eq!(s.engine_budget(true), 300);
+    assert_eq!(s.http_budget(), 150);
     assert_eq!(s.next_job().unwrap().id, 4);
     let mut prefs = s.prefs.clone();
     prefs.global_limit = 400;
