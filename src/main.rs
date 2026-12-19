@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 mod cli;
+mod clipboard;
+mod credentials;
 mod desktop;
 mod native;
 mod organize;
+mod post;
 mod queue;
 mod remote;
 mod server;
@@ -154,11 +157,15 @@ fn main() {
                 std::process::exit(0)
             }
             app.manage(lock);
+            credentials::init(root.join("credentials.bin"));
             let s = Queue::load(root.join("queue.json"), app.path().download_dir()?)
                 .map_err(std::io::Error::other)?;
             let q = Arc::new(Mutex::new(s));
             app.manage(q.clone());
+            credentials::restore(&q);
+            organize::init(&q);
             desktop::setup(app)?;
+            clipboard::watch(root.clone(), q.clone());
             native::watch(app.handle().clone(), root, q.clone());
             schedule(q);
             Ok(())
@@ -168,14 +175,16 @@ fn main() {
             cancel_shutdown,
             reorder,
             desktop::desktop_settings,
+            credentials::site_logins,
+            post::set_checksum,
             native::native_bridge,
             native::capture_info,
             native::probe,
             add,
             control,
             edit,
-            headers,
-            configure,
+            credentials::edit_headers,
+            organize::configure_desktop,
             tools::pick,
             tools::open_extension,
             tools::tool,

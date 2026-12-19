@@ -192,6 +192,8 @@ function details(j) {
     </section>
     <section id="blocks" hidden></section>
     <section id="properties" hidden>
+      <div class="inline">${field('checksum', 'Checksum', data.prefs.checksums?.[j.token]?.checksum || '', 'text', 'placeholder="sha256:… / sha1:… / md5:…"')}
+      <button type="button" id="saveChecksum">${labels.save}</button><output id="checksumResult"></output></div>
       <dl>${panelValues([
         [t('Nguồn', 'Source'), j.source],
         [t('Thư mục / đường dẫn', 'Folder / path'), j.dir],
@@ -232,6 +234,16 @@ function monitor() {
   const j = data.jobs.find((job) => job.id === Number(panel.dataset.job))
   if (!j) return modal.close()
   const http = j.mode === 'http'
+  const check = data.prefs.checksums?.[j.token]
+  const input = $('#checksum')
+  if (input.value === input.defaultValue && check) input.value = input.defaultValue = check.checksum
+  $('#checksumResult').textContent = check?.checksum_ok == null ? '' : check.checksum_ok ? '✓' : '✗'
+  $('#saveChecksum').onclick = async () => {
+    try {
+      await invoke('set_checksum', { id: j.id, checksum: val('checksum') })
+      toast(t('Đã lưu', 'Saved'))
+    } catch (e) { toast(String(e)) }
+  }
   const pct = j.status === 'done' ? 100 : j.total ? Math.min(100, (100 * j.bytes) / j.total) : null
   const left = Math.max(0, j.total - j.bytes)
   const capped = !['stream', 'upload'].includes(j.mode)

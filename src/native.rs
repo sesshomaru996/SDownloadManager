@@ -442,6 +442,22 @@ fn decide(root: &Path, q: &Shared, op: &str, source: &str, opts: Options) -> Ans
     })
 }
 
+pub fn enqueue(root: &Path, url: &str) -> Answer<()> {
+    let request: Request =
+        serde_json::from_value(serde_json::json!({"url":url,"capture":true})).map_err(err)?;
+    request.validate()?;
+    inbox(root, |pending| {
+        if !pending.iter().any(|r| r.url == url) {
+            if pending.len() >= 32 {
+                return Err("Inbox full".into());
+            }
+            pending.push(request);
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
     std::thread::spawn(move || {
         let path = root.join("chrome-inbox.json");
@@ -479,7 +495,7 @@ pub fn watch(app: tauri::AppHandle, root: PathBuf, q: Shared) {
                     continue;
                 }
                 let auto = q.lock().unwrap().prefs.capture_auto_start;
-                if auto
+                if (auto || crate::desktop::is_silent())
                     && decide(
                         &root,
                         &q,

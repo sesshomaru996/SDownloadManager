@@ -15,6 +15,8 @@ async function settings() {
     field(key, label, value, 'number', `required min="${min}" max="${max}"`)
   const toggle = (key, label) =>
     `<label class="option"><input type="checkbox" id="${key}" ${(p[key] ?? desktop[key]) ? 'checked' : ''}>${label}</label>`
+  const extras = desktopExtras(p, toggle)
+  Object.assign(pages, extras.pages)
   const nav = Object.entries(pages)
     .map(
       ([id, [glyph, label]]) =>
@@ -27,6 +29,7 @@ async function settings() {
     <div class="preferences">
       <nav aria-label="${labels.settings}">${nav}</nav>
       <div class="panels">
+        ${extras.html}
         <section id="general">
           <h3>${t('Thư mục tải xuống', 'Download folder')}</h3>
           ${folder(data.dir)}
@@ -125,6 +128,7 @@ async function settings() {
       readRules(rules)
       const extensions = id => val(id).toLowerCase().split(/[\s,;]+/).map(x => x.replace(/^\./, '')).filter(Boolean).join(',')
       const prefs = {
+        ...extras.read(),
         capture_min_size: +val('capture_min_size'),
         capture_auto_start: $('#capture_auto_start').checked,
         capture_types: extensions('capture_types'),
@@ -157,6 +161,7 @@ async function settings() {
       if (en !== (val('lang') === 'en')) location.reload()
     },
   )
+  extras.mount()
   $('#lang').value = en ? 'en' : 'vi'
   $('#theme').value = localStorage.theme || 'light'
   $('#defaultMode').value = p.mode
