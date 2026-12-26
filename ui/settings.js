@@ -92,7 +92,11 @@ async function settings() {
         </section>
         <section id="windows" hidden>
           <h3>${t('Khởi động và khay hệ thống', 'Startup and system tray')}</h3>
-          ${toggle('startup', t('Mở S Download Manager khi đăng nhập Windows', 'Launch S Download Manager at sign-in'))}
+          <label>${t('Khi đăng nhập Windows', 'At Windows sign-in')}<select id="startupMode">
+            <option value="off">${t('Không khởi động', 'Do not launch')}</option>
+            <option value="window">${t('Mở cửa sổ chính', 'Open the main window')}</option>
+            <option value="tray">${t('Chạy trong khay hệ thống', 'Start in the system tray')}</option>
+          </select></label>
           ${toggle('minimize', t('Ẩn vào khay khi thu nhỏ', 'Minimize to tray'))}
           ${toggle('close', t('Tiếp tục chạy trong khay khi đóng cửa sổ', 'Keep running in tray when closing the window'))}
           <h3>${t('Sau khi hoàn tất', 'On completion')}</h3>
@@ -161,8 +165,13 @@ async function settings() {
         queues: Array.from(modal.querySelectorAll('#lanes fieldset'), readLane),
       }
       await invoke('configure', { dir: val('dir'), parallel: +val('parallel'), prefs })
-      const next = { english: val('lang') === 'en' }
-      for (const key of ['startup', 'minimize', 'close', 'notify']) next[key] = $('#' + key).checked
+      const startupMode = val('startupMode')
+      const next = {
+        english: val('lang') === 'en',
+        startup: startupMode !== 'off',
+        startup_minimized: startupMode === 'tray',
+      }
+      for (const key of ['minimize', 'close', 'notify']) next[key] = $('#' + key).checked
       if (Object.keys(next).some((key) => desktop[key] !== next[key])) {
         await invoke('desktop_settings', { settings: next })
       }
@@ -176,6 +185,7 @@ async function settings() {
   $('#lang').value = en ? 'en' : 'vi'
   $('#theme').value = localStorage.theme || 'light'
   $('#defaultMode').value = p.mode
+  $('#startupMode').value = !desktop.startup ? 'off' : desktop.startup_minimized ? 'tray' : 'window'
   const show = (id) => {
     for (const item of modal.querySelectorAll('[data-page]')) {
       const active = item.dataset.page === id

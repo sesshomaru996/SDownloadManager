@@ -9,8 +9,8 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WindowEvent};
 use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuItem},
+    Icon, TrayIcon, TrayIconBuilder,
+    menu::{ContextMenu, Menu, MenuItem},
 };
 use windows_sys::{
     Win32::UI::Shell::{
@@ -27,6 +27,7 @@ use winreg::{
 #[serde(default)]
 pub struct Settings {
     startup: bool,
+    startup_minimized: bool,
     minimize: bool,
     close: bool,
     notify: bool,
@@ -35,14 +36,20 @@ pub struct Settings {
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "FluxDown"; // Keep existing startup registrations.
+pub const START_MINIMIZED: &str = "--start-minimized";
 static APP: OnceLock<AppHandle> = OnceLock::new();
 // tray-icon owns thread-affine Windows handles. Keep it on the event loop.
 thread_local! {
-    static TRAY: OnceCell<(TrayIcon, MenuItem, MenuItem, MenuItem, u128)> = const { OnceCell::new() };
+    static TRAY: OnceCell<(TrayIcon, Menu, MenuItem, MenuItem, MenuItem, u128)> = const { OnceCell::new() };
 }
 
-fn startup_command(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
+fn startup_command(exe: &Path, minimized: bool) -> String {
+    let mut command = format!("\"{}\"", exe.display());
+    if minimized {
+        command.push(' ');
+        command.push_str(START_MINIMIZED);
+    }
+    command
 }
 
 fn startup_entry() -> io::Result<Option<String>> {
@@ -56,12 +63,12 @@ fn startup_entry() -> io::Result<Option<String>> {
     }
 }
 
-fn change_startup(enabled: bool, command: &str) -> io::Result<()> {
+fn change_startup(command: Option<&str>) -> io::Result<()> {
     let key = RegKey::predef(HKEY_CURRENT_USER);
-    if enabled {
+    if let Some(command) = command {
         if command.encode_utf16().count() > 260 {
             return Err(io::Error::other(
-                "Windows startup path exceeds 260 characters",
+                "Windows startup command exceeds 260 characters",
             ));
         }
         key.create_subkey(RUN)?.0.set_value(NAME, &command)
@@ -83,10 +90,13 @@ fn labels(en: bool) -> (&'static str, &'static str) {
 pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Settings> {
     let state = app.state::<Mutex<Settings>>();
     let mut current = state.lock().map_err(err)?;
-    let command = startup_command(&std::env::current_exe().map_err(err)?);
+    let exe = std::env::current_exe().map_err(err)?;
+    let normal = startup_command(&exe, false);
+    let minimized = startup_command(&exe, true);
     let entry = startup_entry().map_err(err)?;
-    current.startup = entry.as_deref() == Some(command.as_str());
-    let Some(next) = settings else {
+    current.startup_minimized = entry.as_deref() == Some(minimized.as_str());
+    current.startup = current.startup_minimized || entry.as_deref() == Some(normal.as_str());
+    let Some(mut next) = settings else {
         return Ok(*current);
     };
     if next.startup && !current.startup && entry.is_some() {
@@ -98,13 +108,20 @@ pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Se
         .map_err(err)?
         .join("desktop.json");
     let tmp = path.with_extension("tmp");
+    next.startup_minimized &= next.startup;
+    let command = next.startup.then_some(if next.startup_minimized {
+        minimized.as_str()
+    } else {
+        normal.as_str()
+    });
+    let update_startup = (current.startup || next.startup) && command != entry.as_deref();
     fs::write(&tmp, serde_json::to_vec(&next).map_err(err)?).map_err(err)?;
-    if next.startup != current.startup {
-        change_startup(next.startup, &command).map_err(err)?;
+    if update_startup {
+        change_startup(command).map_err(err)?;
     }
     if let Err(e) = fs::rename(tmp, path) {
-        if next.startup != current.startup {
-            change_startup(current.startup, &command).map_err(err)?;
+        if update_startup {
+            change_startup(entry.as_deref()).map_err(err)?;
         }
         return Err(err(e));
     }
@@ -112,7 +129,7 @@ pub fn desktop_settings(app: AppHandle, settings: Option<Settings>) -> Answer<Se
     drop(current);
     app.run_on_main_thread(move || {
         TRAY.with(|tray| {
-            if let Some((_, open, quit, silent, _)) = tray.get() {
+            if let Some((_, _, open, quit, silent, _)) = tray.get() {
                 let (a, b) = labels(next.english);
                 open.set_text(a);
                 quit.set_text(b);
@@ -162,13 +179,12 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .with_guid(guid)
         .with_tooltip("S Download Manager")
         .with_icon(icon)
-        .with_menu_on_left_click(false)
-        .with_menu(Box::new(Menu::with_items(&[&open, &silent, &quit])?))
         .build()?;
+    let menu = Menu::with_items(&[&open, &silent, &quit])?;
     unsafe {
         if windows_sys::Win32::UI::Shell::SetWindowSubclass(
             tray.window_handle(),
-            Some(balloon_click),
+            Some(tray_callback),
             1,
             0,
         ) == 0
@@ -177,22 +193,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     TRAY.with(|slot| {
-        slot.get_or_init(|| (tray, open, quit, silent, guid));
+        slot.get_or_init(|| (tray, menu, open, quit, silent, guid));
     });
-    let handle = app.handle().clone();
-    let _ = APP.set(handle.clone());
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(
-            event,
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            }
-        ) {
-            show(&handle);
-        }
-    }));
+    let _ = APP.set(app.handle().clone());
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "tray-open" => show(app),
         "tray-silent" => {
@@ -310,7 +313,7 @@ pub fn is_silent() -> bool {
             .is_some_and(|app| app.state::<Shared>().lock().unwrap().prefs.silent)
 }
 
-unsafe extern "system" fn balloon_click(
+unsafe extern "system" fn tray_callback(
     hwnd: windows_sys::Win32::Foundation::HWND,
     msg: u32,
     w: usize,
@@ -318,16 +321,32 @@ unsafe extern "system" fn balloon_click(
     _: usize,
     _: usize,
 ) -> isize {
-    use windows_sys::Win32::UI::Shell::*;
-    // tray-icon 0.27 sends shell callbacks to WM_USER_TRAYICON (6002).
-    if msg == 6002
-        && l as u32 & 0xffff == NIN_BALLOONUSERCLICK
-        && let Some(path) = TARGET.lock().unwrap().take()
-    {
-        let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
-            .arg("/select,")
-            .arg(path)
-            .spawn();
+    use windows_sys::Win32::UI::{Shell::*, WindowsAndMessaging::*};
+    // tray-icon 0.27 sends shell callbacks to WM_USER_TRAYICON (6002). Handle them here: it drops
+    // clicks while the icon sits in the closed overflow flyout, which breaks Seelen UI.
+    if msg == 6002 {
+        match l as u32 & 0xffff {
+            WM_LBUTTONUP => {
+                if let Some(app) = APP.get() {
+                    show(app);
+                }
+            }
+            WM_RBUTTONUP => TRAY.with(|slot| {
+                if let Some((_, menu, ..)) = slot.get() {
+                    unsafe { menu.show_context_menu_for_hwnd(hwnd as isize, None) };
+                }
+            }),
+            NIN_BALLOONUSERCLICK => {
+                if let Some(path) = TARGET.lock().unwrap().take() {
+                    let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
+                        .arg("/select,")
+                        .arg(path)
+                        .spawn();
+                }
+            }
+            _ => (),
+        }
+        return 0;
     }
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
@@ -383,7 +402,7 @@ fn balloon(name: &str, capture: bool, path: Option<std::path::PathBuf>) {
             return;
         }
         TRAY.with(|slot| {
-            if let Some((tray, _, _, _, guid)) = slot.get() {
+            if let Some((tray, _, _, _, _, guid)) = slot.get() {
                 let info = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                     hWnd: tray.window_handle(),
@@ -413,11 +432,19 @@ fn balloon(name: &str, capture: bool, path: Option<std::path::PathBuf>) {
 
 #[test]
 fn desktop_defaults_and_windows_strings() {
-    let settings: Settings = serde_json::from_str("{}").unwrap();
-    assert!(!settings.startup && !settings.close && !settings.minimize && !settings.notify);
+    let settings: Settings = serde_json::from_str(r#"{"startup":true}"#).unwrap();
+    assert!(settings.startup);
+    assert!(
+        !settings.startup_minimized && !settings.close && !settings.minimize && !settings.notify
+    );
+    let exe = Path::new(r"C:\Portable App\fluxdown.exe");
     assert_eq!(
-        startup_command(Path::new(r"C:\Portable App\fluxdown.exe")),
+        startup_command(exe, false),
         r#""C:\Portable App\fluxdown.exe""#
+    );
+    assert_eq!(
+        startup_command(exe, true),
+        r#""C:\Portable App\fluxdown.exe" --start-minimized"#
     );
     assert_eq!(wide::<4>("ab😀"), [97, 98, 0, 0]);
     assert_eq!(wide::<4>("abcde"), [97, 98, 99, 0]);

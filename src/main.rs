@@ -205,9 +205,12 @@ fn main() {
     if native::run_host() {
         return;
     }
-    let capture = std::env::args_os().any(|a| a == "--capture");
+    let minimized = std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == desktop::START_MINIMIZED);
+    let background = minimized || std::env::args_os().any(|a| a == "--capture");
     let mut context = tauri::generate_context!();
-    if capture {
+    if background {
         context.config_mut().app.windows[0].visible = false;
     }
     tauri::Builder::default()
@@ -221,7 +224,7 @@ fn main() {
                 .truncate(false)
                 .open(root.join("queue.lock"))?;
             if lock.try_lock().is_err() {
-                if capture {
+                if background {
                     std::process::exit(0);
                 }
                 rfd::MessageDialog::new()

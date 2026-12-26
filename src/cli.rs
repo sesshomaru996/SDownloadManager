@@ -13,8 +13,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Answer<Option<Job>> {
     while let Some(arg) = args.next() {
         let mut next = || args.next().ok_or_else(|| format!("Missing value: {arg}"));
         match arg.as_str() {
-            "--capture" | "curl" | "wget" | "aria2c" | "aria2" | "axel" | "-L" | "--location"
-            | "-c" | "--continue" => continue,
+            "--capture" | crate::desktop::START_MINIMIZED => continue,
+            "curl" | "wget" | "aria2c" | "aria2" | "axel" | "-L" | "--location" | "-c"
+            | "--continue" => continue,
             "-o" | "-O" | "--output" | "--out" | "--output-document" => job.name = next()?,
             "-d" | "--dir" | "-P" | "--directory-prefix" => job.dir = next()?.into(),
             "-H" | "--header" => headers.push(next()?),
@@ -35,6 +36,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Answer<Option<Job>> {
 }
 #[test]
 fn cli_import() {
+    assert!(
+        parse([crate::desktop::START_MINIMIZED.to_owned()].into_iter())
+            .unwrap()
+            .is_none()
+    );
     let job = parse(
         ["curl", "-o", "demo.zip", "https://example.org"]
             .into_iter()
