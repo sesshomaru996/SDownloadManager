@@ -144,6 +144,29 @@ fn aggregate_download_budget() {
     fs::remove_dir_all(a.dir).unwrap();
 }
 #[test]
+fn batch_removal_keeps_active_jobs_and_unfinished_destinations() {
+    let q = setup();
+    let done = enqueue(&q, "https://example.org/done".into());
+    let paused = enqueue(&q, "https://example.org/paused".into());
+    let active = enqueue(&q, "https://example.org/active".into());
+    let mut s = q.lock().unwrap();
+    s.jobs[2].status = "done".into();
+    s.jobs[1].status = "paused".into();
+    let dir = s.dir.clone();
+    fs::write(dir.join("paused"), "original").unwrap();
+    let part = dir.join(format!(".fluxdown-{}-{}.part", paused.id, paused.token));
+    fs::write(&part, "partial").unwrap();
+    assert!(s
+        .remove_many([done.id, active.id, paused.id].into(), [done.id, paused.id].into())
+        .is_err());
+    assert!(!part.exists());
+    assert_eq!(fs::read_to_string(dir.join("paused")).unwrap(), "original");
+    let saved = Queue::load(dir.join("state.json"), dir.clone()).unwrap();
+    assert_eq!(saved.jobs.len(), 1);
+    assert_eq!(saved.jobs[0].id, active.id);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn priorities_queue_caps_reordering_and_organization() {
     let q = setup();
     let mut s = q.lock().unwrap();
@@ -328,7 +351,8 @@ fn stream_headers_mapping_and_time() {
     let mut progress = transfer::StreamProgress::default();
     progress.duration = transfer::stream_duration("  Duration: 00:01:40.00, start: 0");
     progress.parse("out_time_ms=25000000");
-    progress.parse("speed= 2.0x");
+    job.speed = 400;
+    progress.parse("speed= 8.0x");
     progress.apply(&mut job, 5000);
     assert_eq!((job.bytes, job.total, job.speed), (5000, 20000, 400));
     assert_eq!((job.total - job.bytes) / job.speed, 37);
@@ -706,7 +730,7 @@ fn checked_rules_and_cleanup() {
     assert_eq!(result["duplicates"][0]["status"], "done");
     assert_eq!(result["duplicates"][0]["exists_on_disk"], false);
     fs::write(dir.join("file"), "old").unwrap();
-    s.action(1, "remove").unwrap();
+    s.remove_many([1].into(), HashSet::new()).unwrap();
     assert_eq!(s.checked(vec![j.clone()], "skip").unwrap().added, 0);
     j.source = "https://notexample.org/file".into();
     j.limit = 5;
@@ -718,7 +742,7 @@ fn checked_rules_and_cleanup() {
     let side = part.with_extension("part.json");
     fs::write(&part, "").unwrap();
     fs::write(&side, "").unwrap();
-    s.action(2, "remove").unwrap();
+    s.remove_many([2].into(), HashSet::new()).unwrap();
     assert!(!part.exists() && !side.exists());
     s.checked(vec![j], "overwrite").unwrap();
     assert!(s.jobs[0].overwrite);

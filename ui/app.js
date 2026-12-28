@@ -96,7 +96,7 @@ function bytes(n) {
     i++
     n /= 1024
   }
-  return (i ? n.toFixed(1) : n) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i]
+  return (i ? n.toFixed(1) : n) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
 }
 statuses.finishing = t('Đang lưu', 'Saving')
 labels.finish = t('Kết thúc và lưu video', 'Finish and save video')
@@ -169,6 +169,41 @@ $('#search').oninput = render
 $('#category').onchange = render
 $('#queueFilter').onchange = render
 initOrder()
+const selectedIds = new Set()
+const removable = j => ['done', 'paused', 'error', 'queued'].includes(j.status)
+const completedDownload = j => j.status === 'done' && j.mode !== 'upload'
+$('#bulk').innerHTML =
+  '<label class="inline"><input type="checkbox" id="selectAll">' +
+  t('Chọn tất cả', 'Select all') + '</label><div class="spacer"></div>' +
+  button('removeSelected', 'trash-2', t('Xóa đã chọn', 'Remove selected')) +
+  button('removeDone', 'trash-2', t('Xóa đã hoàn tất', 'Clear completed'))
+function syncSelection(jobs) {
+  const eligible = new Set(jobs.filter(removable).map(j => j.id))
+  for (const id of selectedIds) if (!eligible.has(id)) selectedIds.delete(id)
+  $('#bulk').hidden = !eligible.size
+  const all = $('#selectAll')
+  all.checked = eligible.size > 0 && selectedIds.size === eligible.size
+  all.indeterminate = selectedIds.size > 0 && !all.checked
+  const remove = $('[data-act=removeSelected]')
+  remove.disabled = !selectedIds.size
+  remove.querySelector('span').textContent = remove.title + ' (' + selectedIds.size + ')'
+  $('[data-act=removeDone]').hidden = !jobs.some(completedDownload)
+}
+$('#selectAll').onchange = e => {
+  for (const box of document.querySelectorAll('#list [data-select]:enabled')) {
+    box.checked = e.target.checked
+    if (box.checked) selectedIds.add(+box.dataset.select)
+    else selectedIds.delete(+box.dataset.select)
+  }
+  syncSelection(Array.from(rows.values(), entry => entry.job))
+}
+$('#list').onchange = e => {
+  const box = e.target.closest('[data-select]')
+  if (!box) return
+  if (box.checked) selectedIds.add(+box.dataset.select)
+  else selectedIds.delete(+box.dataset.select)
+  syncSelection(Array.from(rows.values(), entry => entry.job))
+}
 function row(j) {
   const pct = j.total ? Math.min(100, (j.bytes / j.total) * 100) : 0
   const running = ['queued', 'running', 'finishing'].includes(j.status)
@@ -177,13 +212,13 @@ function row(j) {
       ? button('finish', 'check', undefined, 'icon', j.id)
       : '') + button(key, i, undefined, 'icon', j.id)
   const detail = [
+    j.speed ? rate(j.speed) : '',
+    j.speed && j.total > j.bytes ? duration((j.total - j.bytes) / j.speed) : '',
     j.queue,
     j.priority ? priorityLabel(j.priority) : '',
     j.category,
     j.mode.toUpperCase(),
     bytes(j.bytes) + (j.total && j.status !== 'done' ? ' / ' + bytes(j.total) : ''),
-    j.speed ? bytes(j.speed) + '/s' : '',
-    j.speed && j.total > j.bytes ? duration((j.total - j.bytes) / j.speed) : '',
     j.message,
   ]
     .filter(Boolean)
@@ -191,6 +226,9 @@ function row(j) {
   return (
     '<div class="row" ' +
     (waiting(j) ? 'draggable="true" data-drag="' + j.id + '"' : '') +
+    '><input type="checkbox" data-select="' + j.id + '" aria-label="' +
+    esc(t('Chọn ', 'Select ') + j.name) + '"' +
+    (removable(j) ? (selectedIds.has(j.id) ? ' checked' : '') : ' disabled') +
     '><div class="file">' +
     icon(fileIcon(j.name)) +
     '</div><div class="name"><button data-act="details" data-id="' +
@@ -225,7 +263,7 @@ function row(j) {
           ? ''
           : action('resume', 'play')) +
     action('details', 'info') +
-    (!running && j.status !== 'stopping' ? action('remove', 'trash-2') : '') +
+    (removable(j) ? action('remove', 'trash-2') : '') +
     '</div></div>'
   )
 }
@@ -249,6 +287,7 @@ function render() {
       (!cat || cat === j.category) &&
       (!term || [j.name, j.source, j.category].join(' ').toLowerCase().includes(term)),
   )
+  syncSelection(jobs)
   $('h1').textContent = filter === 'all' ? t('Tải xuống', 'Downloads') : statuses[filter]
   const list = $('#list'),
     focus = document.activeElement
@@ -329,7 +368,8 @@ function update() {
   }
   queueFilter()
   const sum = (k) => data.jobs.reduce((a, j) => a + j[k], 0),
-    speed = sum('speed')
+    speed = data.jobs.reduce((total, j) =>
+      total + (j.status === 'running' && j.mode !== 'upload' ? j.speed : 0), 0)
   speeds.push(speed)
   speeds = speeds.slice(-24)
   const metric = (i, title, v, extra = '') =>
@@ -347,7 +387,7 @@ function update() {
   $('#metrics').innerHTML =
     metric(
       'arrow-down',
-      t('Tốc độ tải', 'Transfer speed'),
+      t('Tốc độ tải xuống', 'Download speed'),
       bytes(speed) + '/s',
       '<svg class="spark" viewBox="0 0 102 40"><polyline points="' + line + '"/></svg>',
     ) +
@@ -817,16 +857,21 @@ document.addEventListener('click', async (e) => {
         }
         break
       }
+      case 'remove':
+      case 'removeSelected':
+      case 'removeDone':
+        confirmRemoval(Array.from(rows.values(), entry => entry.job).filter(job =>
+          act === 'removeDone' ? completedDownload(job) :
+          act === 'removeSelected' ? selectedIds.has(job.id) : job.id === +id))
+        break
       case 'finish':
       case 'pauseAll':
       case 'resumeAll':
       case 'pause':
       case 'resume':
-      case 'remove':
       case 'open':
       case 'show': {
         const op = act.replace('All', '')
-        // 'remove' is handled by data.js (in-app dialog with the delete-files option).
         const ids = id
           ? [+id]
           : data.jobs

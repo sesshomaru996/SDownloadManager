@@ -162,6 +162,7 @@ fn execute(mut cmd: Command, job: Option<(&Shared, u64)>, timeout: u64) -> Answe
                         .unwrap_or_default()
                         .max(values.next().unwrap_or_default());
                     j.speed = values.next().unwrap_or_default();
+                    j.peak_speed = j.peak_speed.max(j.speed);
                 });
             }
         } else {

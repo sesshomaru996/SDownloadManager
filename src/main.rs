@@ -17,6 +17,7 @@ mod transfer;
 mod ytdlp;
 use queue::*;
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -94,6 +95,10 @@ fn import_settings(q: State<Shared>, app: tauri::AppHandle, path: PathBuf) -> An
 #[tauri::command]
 fn reorder(q: State<Shared>, ids: Vec<u64>) -> Answer<()> {
     q.lock().unwrap().change(|s| s.reorder(&ids))
+}
+#[tauri::command]
+fn remove_downloads(q: State<Shared>, ids: HashSet<u64>, files: HashSet<u64>) -> Answer<()> {
+    q.lock().unwrap().remove_many(ids, files)
 }
 #[tauri::command]
 fn control(q: State<Shared>, ids: Vec<u64>, op: String) -> Answer<()> {
@@ -282,6 +287,7 @@ fn main() {
             native::probe,
             add,
             control,
+            remove_downloads,
             edit,
             credentials::edit_headers,
             organize::configure_desktop,

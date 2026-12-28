@@ -1,5 +1,5 @@
 productName="S Download Manager"
-version="0.1.0"
+version="0.1.1"
 identifier="app.fluxdown.desktop"
 [build]
 frontendDist="ui"

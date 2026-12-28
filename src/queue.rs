@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -74,7 +74,7 @@ pub struct Job {
     pub io_written: u64,
     pub io_write_speed: u64,
     #[serde(skip)]
-    pub(crate) sample: Option<(Instant, u64, u64)>,
+    pub(crate) sample: Option<RateMeter>,
     pub elapsed_ms: u64,
     pub connections: u32,
     pub stage: String,
@@ -91,6 +91,42 @@ pub struct Job {
     #[serde(skip_serializing)]
     pub headers: String,
 }
+#[derive(Clone, PartialEq)]
+pub(crate) struct RateMeter(VecDeque<(Instant, u64, u64)>);
+
+impl RateMeter {
+    pub(crate) fn new(now: Instant, bytes: u64) -> Self {
+        Self(VecDeque::from([(now, bytes, 0)]))
+    }
+
+    pub(crate) fn tick(
+        &mut self,
+        now: Instant,
+        bytes: u64,
+        written: u64,
+    ) -> Option<(u64, u64, u64)> {
+        let &(last, previous, _) = self.0.back()?;
+        let elapsed = now.duration_since(last);
+        if elapsed < Duration::from_secs(1) {
+            return None;
+        }
+        // Keep the peak at single-interval resolution, but average the displayed
+        // rates over ~4 seconds. Use actual elapsed time, not a mean of rates.
+        let current = (bytes.saturating_sub(previous) as f64 / elapsed.as_secs_f64()) as u64;
+        while self.0.len() > 1 && now.duration_since(self.0[1].0) >= Duration::from_secs(4) {
+            self.0.pop_front();
+        }
+        let (start, read, saved) = self.0[0];
+        let seconds = now.duration_since(start).as_secs_f64();
+        self.0.push_back((now, bytes, written));
+        Some((
+            (bytes.saturating_sub(read) as f64 / seconds) as u64,
+            (written.saturating_sub(saved) as f64 / seconds) as u64,
+            current,
+        ))
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -98,16 +134,21 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 impl Job {
+    pub(crate) fn start_http_meter(&mut self, now: Instant) {
+        self.received = 0;
+        self.written = 0;
+        self.speed = 0;
+        self.write_speed = 0;
+        self.sample = Some(RateMeter::new(now, 0));
+    }
     fn sample_http(&mut self, now: Instant) {
-        let Some((at, received, written)) = self.sample else {
-            return;
-        };
-        let elapsed = now.duration_since(at).as_secs_f64();
-        if elapsed >= 0.4 {
-            self.speed = (self.received.saturating_sub(received) as f64 / elapsed) as u64;
-            self.write_speed = (self.written.saturating_sub(written) as f64 / elapsed) as u64;
-            self.peak_speed = self.peak_speed.max(self.speed);
-            self.sample = Some((now, self.received, self.written));
+        if let Some(meter) = &mut self.sample
+            && let Some((speed, write_speed, current)) =
+                meter.tick(now, self.received, self.written)
+        {
+            self.speed = speed;
+            self.write_speed = write_speed;
+            self.peak_speed = self.peak_speed.max(current);
         }
     }
     fn finish(
@@ -980,6 +1021,30 @@ impl Queue {
         };
         Some(j)
     }
+    pub fn remove_many(&mut self, mut ids: HashSet<u64>, files: HashSet<u64>) -> Answer<()> {
+        // Disk operations cannot be rolled back. Persist successful removals together.
+        let mut failures = Vec::new();
+        self.jobs.retain(|j| {
+            if !ids.remove(&j.id) {
+                return true;
+            }
+            match cleanup_download(j, files.contains(&j.id)) {
+                Ok(()) => false,
+                Err(e) => {
+                    failures.push(format!("{}: {e}", j.name));
+                    true
+                }
+            }
+        });
+        self.save()?;
+        if let Some(first) = failures.first() {
+            return Err(format!(
+                "Không xóa được / Failed: {} ({first})",
+                failures.len()
+            ));
+        }
+        Ok(())
+    }
     pub fn action(&mut self, id: u64, op: &str) -> Answer<()> {
         let i = self
             .jobs
@@ -1009,35 +1074,39 @@ impl Queue {
                 j.finished_at = 0;
                 j.idle();
             }
-            ("remove" | "remove_files", "paused" | "error" | "done" | "queued") => {
-                if j.mode != "upload" {
-                    if !j.token.bytes().all(|c| c.is_ascii_hexdigit()) || !j.dir.is_absolute() {
-                        return Err("Invalid temporary path".into());
-                    }
-                    for suffix in ["part", "ytdlp", "part.json", "part.aria2", "new"] {
-                        let path = j
-                            .dir
-                            .join(format!(".fluxdown-{}-{}.{suffix}", j.id, j.token));
-                        if path.is_dir() && !path.is_symlink() {
-                            fs::remove_dir_all(path).map_err(err)?
-                        } else if path.try_exists().map_err(err)? {
-                            fs::remove_file(path).map_err(err)?
-                        }
-                    }
-                    let path = j.dir.join(&j.name);
-                    if op == "remove_files" && path.try_exists().map_err(err)? {
-                        if clean(&j.name) != j.name || !path.is_file() || path.is_symlink() {
-                            return Err("Not a regular download".into());
-                        }
-                        recycle(&path)?;
-                    }
-                }
-                self.jobs.remove(i);
-            }
             _ => return Err("Trạng thái đã thay đổi".into()),
         }
         Ok(())
     }
+}
+fn cleanup_download(j: &Job, files: bool) -> Answer<()> {
+    if !matches!(j.status.as_str(), "paused" | "error" | "done" | "queued") {
+        return Err("Trạng thái đã thay đổi / Status changed".into());
+    }
+    if j.mode == "upload" {
+        return Ok(());
+    }
+    if !j.token.bytes().all(|c| c.is_ascii_hexdigit()) || !j.dir.is_absolute() {
+        return Err("Invalid temporary path".into());
+    }
+    for suffix in ["part", "ytdlp", "part.json", "part.aria2", "new"] {
+        let path = j
+            .dir
+            .join(format!(".fluxdown-{}-{}.{suffix}", j.id, j.token));
+        if path.is_dir() && !path.is_symlink() {
+            fs::remove_dir_all(path).map_err(err)?
+        } else if path.try_exists().map_err(err)? {
+            fs::remove_file(path).map_err(err)?
+        }
+    }
+    let path = j.dir.join(&j.name);
+    if files && j.status == "done" && path.try_exists().map_err(err)? {
+        if clean(&j.name) != j.name || !path.is_file() || path.is_symlink() {
+            return Err("Not a regular download".into());
+        }
+        recycle(&path)?;
+    }
+    Ok(())
 }
 fn recycle(path: &Path) -> Answer<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -1286,9 +1355,6 @@ pub fn schedule(q: Shared, app: tauri::AppHandle) {
                 j.written = 0;
                 j.io_written = 0;
                 j.offset = 0;
-                if j.mode == "http" {
-                    j.sample = Some((now, 0, 0));
-                }
                 j.clone()
             };
             let state = q.clone();
@@ -1488,6 +1554,38 @@ mod tests {
         }
     }
     #[test]
+    fn http_rate_restarts_with_each_connection_attempt() {
+        let mut j = Job::default();
+        let t = Instant::now();
+        j.start_http_meter(t);
+        j.received = 9000;
+        j.sample_http(t + Duration::from_secs(1));
+        j.start_http_meter(t + Duration::from_secs(3));
+        assert_eq!(j.speed, 0);
+        j.received = 3000;
+        j.written = 1500;
+        j.sample_http(t + Duration::from_millis(4500));
+        assert_eq!((j.speed, j.write_speed, j.peak_speed), (2000, 1000, 9000));
+    }
+    #[test]
+    fn http_rate_smooths_alternating_bursts_and_expires_after_stall() {
+        let mut j = Job::default();
+        let t = Instant::now();
+        j.start_http_meter(t);
+        for second in 1..=8 {
+            if second % 2 == 1 {
+                j.received += 2000;
+                j.written += 1600;
+            }
+            j.sample_http(t + Duration::from_secs(second));
+            if second >= 4 {
+                assert_eq!((j.speed, j.write_speed), (1000, 800));
+            }
+        }
+        j.sample_http(t + Duration::from_secs(11));
+        assert_eq!((j.speed, j.write_speed, j.peak_speed), (0, 0, 2000));
+    }
+    #[test]
     fn retries_and_telemetry() {
         use crate::transfer::Failure;
         let prefs = Preferences::default();
@@ -1499,10 +1597,12 @@ mod tests {
             ..Job::default()
         };
         let t = Instant::now();
-        j.sample = Some((t, 0, 0));
+        j.sample = Some(RateMeter::new(t, 0));
         j.sample_http(t + Duration::from_secs(1));
         assert_eq!((j.speed, j.write_speed, j.peak_speed), (128, 64, 128));
         j.sample_http(t + Duration::from_secs(2));
+        assert_eq!((j.speed, j.write_speed), (64, 32));
+        j.sample_http(t + Duration::from_secs(5));
         assert_eq!((j.speed, j.write_speed, j.peak_speed), (0, 0, 128));
         for seconds in [5, 10] {
             j.status = "running".into();

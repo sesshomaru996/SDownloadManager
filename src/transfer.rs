@@ -102,23 +102,27 @@ pub(crate) fn update(q: &Shared, id: u64, f: impl FnOnce(&mut Job)) -> Answer<()
     s.record_traffic(http, after.saturating_sub(before));
     Ok(())
 }
-struct Meter {
-    time: Instant,
-    bytes: u64,
-}
-impl Meter {
-    fn tick(&mut self, q: &Shared, id: u64, n: u64) -> Answer<()> {
-        let t = self.time.elapsed().as_secs_f64();
-        update(q, id, |j| {
-            j.bytes = n;
-            if t > 0.4 {
-                j.speed = (n.saturating_sub(self.bytes) as f64 / t) as u64;
-                j.peak_speed = j.peak_speed.max(j.speed);
-                self.bytes = n;
-                self.time = Instant::now()
-            }
-        })
+impl RateMeter {
+    fn tick_output(&mut self, j: &mut Job, n: u64, now: Instant) {
+        j.bytes = n;
+        if let Some((speed, _, current)) = self.tick(now, n, 0) {
+            j.speed = speed;
+            j.peak_speed = j.peak_speed.max(current);
+        }
     }
+}
+#[test]
+fn output_rate_counts_only_new_bytes() {
+    let time = Instant::now();
+    let mut meter = RateMeter::new(time, 5000);
+    let mut j = Job::default();
+    meter.tick_output(&mut j, 5600, time + Duration::from_millis(500));
+    meter.tick_output(&mut j, 5800, time + Duration::from_secs(2));
+    assert_eq!((j.bytes, j.speed), (5800, 400));
+    meter.tick_output(&mut j, 5800, time + Duration::from_secs(3));
+    assert_eq!(j.speed, 266);
+    meter.tick_output(&mut j, 5800, time + Duration::from_secs(6));
+    assert_eq!((j.speed, j.peak_speed), (0, 400));
 }
 // Serialize only the rate reservations, never disk/network I/O or the wait.
 fn pace(q: &Shared, j: &Job, size: usize, index: usize) -> Answer<()> {
@@ -590,8 +594,7 @@ fn http(q: &Shared, j: &Job, part: &Path, url: &str, proxy: &str) -> Transfer {
         item.bytes = offset;
         item.offset = offset;
         item.connections = 0;
-        item.received = 0;
-        item.written = 0;
+        item.start_http_meter(Instant::now());
         item.stage = "downloading".into();
     })?;
     q.lock().unwrap().save()?;
@@ -855,7 +858,6 @@ pub(crate) fn stream_duration(line: &str) -> Option<f64> {
 pub(crate) struct StreamProgress {
     pub duration: Option<f64>,
     seconds: f64,
-    rate: f64,
 }
 
 impl StreamProgress {
@@ -863,8 +865,6 @@ impl StreamProgress {
         // FFmpeg reports microseconds even for the legacy out_time_ms key.
         if let Some(v) = line.strip_prefix("out_time_ms=") {
             self.seconds = v.parse::<u64>().unwrap_or_default() as f64 / 1e6;
-        } else if let Some(v) = line.strip_prefix("speed=") {
-            self.rate = v.trim().trim_end_matches('x').parse().unwrap_or_default();
         }
     }
 
@@ -873,8 +873,6 @@ impl StreamProgress {
         if let Some(duration) = self.duration.filter(|_| self.seconds > 0.) {
             let bytes_per_second = size as f64 / self.seconds;
             job.total = ((duration * bytes_per_second) as u64).max(size.saturating_add(1));
-            job.speed = (self.rate * bytes_per_second) as u64;
-            job.peak_speed = job.peak_speed.max(job.speed);
         }
     }
 }
@@ -964,6 +962,9 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
         _ => return Err("Unknown mode".into()),
     };
     let stream = j.mode == "stream";
+    let measure = j.mode != "upload";
+    let initial_size = if measure { folder_size(part) } else { 0 };
+    let mut meter = RateMeter::new(Instant::now(), initial_size);
     let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(if stream {
@@ -1014,10 +1015,6 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
     };
     let mut io_time = Instant::now();
     let mut io_bytes = 0u64;
-    let mut meter = Meter {
-        time: Instant::now(),
-        bytes: j.bytes,
-    };
     loop {
         let status = child.try_wait().map_err(err)?;
         if child.stdin.is_some()
@@ -1037,10 +1034,8 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                 &mut io,
             )
         } != 0;
-        let timing = readers.as_ref().map(|(media, _, _)| {
-            let size = folder_size(part);
-            (*media.lock().unwrap(), size)
-        });
+        let size = measure.then(|| folder_size(part));
+        let timing = readers.as_ref().map(|(media, _, _)| *media.lock().unwrap());
         let ok = update(q, j.id, |item| {
             if item.status == "finishing" {
                 item.stage = "saving".into();
@@ -1057,12 +1052,14 @@ fn external(q: &Shared, j: &Job, part: &Path) -> Transfer {
                     io_time = Instant::now();
                 }
             }
-            if let Some((time, size)) = timing {
-                time.apply(item, size);
+            if let Some(size) = size {
+                meter.tick_output(item, size, Instant::now());
+                if let Some(time) = timing {
+                    time.apply(item, size);
+                }
             }
         });
-        let measure = !stream && j.mode != "upload";
-        if ok.is_err() || (measure && meter.tick(q, j.id, folder_size(part)).is_err()) {
+        if ok.is_err() {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Paused".into());

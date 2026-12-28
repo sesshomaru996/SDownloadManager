@@ -89,19 +89,25 @@ async function addWithDuplicates(jobs) {
   }
 }
 
-// Handle removal before the legacy list-only confirmation in app.js.
-document.addEventListener('click', e => {
-  const button = e.target.closest('button[data-act="remove"]')
-  if (!button) return
-  e.stopImmediatePropagation()
-  const job = data.jobs.find(j => j.id === +button.dataset.id)
-  if (!job) return
-  const checkbox = job.mode === 'upload' ? '' :
-    `<label class="option"><input type="checkbox" id="removeFiles">${t('Xóa luôn tệp trên ổ đĩa', 'Also delete the file from disk')}</label>
-     <p>${t('Dùng Thùng rác nếu có thể. Tệp có thể bị xóa vĩnh viễn.', 'Uses the Recycle Bin when possible. The file may be permanently deleted.')}</p>`
-  form(t('Xóa tác vụ?', 'Remove task?'),
-    `<p style="overflow-wrap:anywhere">${esc(job.name)}</p><p>${t('Các phần tải dở sẽ bị xóa.', 'Partial downloads will be deleted.')}</p>${checkbox}`,
-    t('Xóa', 'Remove'), () => invoke('control', {
-      ids: [job.id], op: $('#removeFiles')?.checked ? 'remove_files' : 'remove',
-    }))
-}, true)
+function confirmRemoval(jobs) {
+  if (!jobs.length) return
+  const ids = jobs.map(j => j.id)
+  const completed = jobs.filter(completedDownload).map(j => j.id)
+  const checkbox = !completed.length ? '' :
+    `<label class="option"><input type="checkbox" id="removeFiles">${t('Xóa cả tệp đã hoàn tất trên ổ đĩa', 'Also delete completed files from disk')} (${completed.length})</label>
+     <p>${t('Dùng Thùng rác nếu có thể. Tệp có thể bị xóa vĩnh viễn.', 'Uses the Recycle Bin when possible. Files may be permanently deleted.')}</p>`
+  const names = jobs.slice(0, 5).map(j => esc(j.name)).join('<br>')
+  const partial = jobs.some(j => j.status !== 'done' && j.mode !== 'upload')
+  form(t('Xóa khỏi danh sách?', 'Remove from list?') + ' (' + ids.length + ')',
+    `<p style="overflow-wrap:anywhere">${names}${jobs.length > 5 ? '<br>…' : ''}</p>
+     ${partial ? '<p>' + t('Các phần tải dở sẽ bị xóa.', 'Partial downloads will be deleted.') + '</p>' : ''}${checkbox}`,
+    t('Xóa', 'Remove'), async () => {
+      try {
+        await invoke('remove_downloads', { ids, files: $('#removeFiles')?.checked ? completed : [] })
+      } catch (error) {
+        modal.close()
+        await refresh()
+        throw error
+      }
+    })
+}
